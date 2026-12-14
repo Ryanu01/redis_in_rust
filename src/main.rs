@@ -1,26 +1,27 @@
 #![allow(unreachable_patterns)]
-use std::{
-    io::{Read, Write},
-    net::TcpListener,
-};
+use ::tokio::net::TcpListener;
+use tokio::io::{AsyncReadExt, AsyncWriteExt};
+#[tokio::main]
+async fn main() {
+    let listner = TcpListener::bind("127.0.0.1:6379").await.unwrap();
 
-fn main() {
-    let listner = TcpListener::bind("127.0.0.1:6379").unwrap();
-
-    for stream in listner.incoming() {
+    loop {
+        let stream = listner.accept().await;
         match stream {
-            Ok(mut stream) => {
-                let mut buf = [0; 512];
-                loop {
-                    let bytes_read = stream.read(&mut buf).unwrap();
-                    if bytes_read == 0 {
-                        break;
+            Ok((mut stream, _)) => {
+                tokio::spawn(async move {
+                    let mut buf = [0; 512];
+                    loop {
+                        let bytes_read = stream.read(&mut buf).await.unwrap();
+                        if bytes_read == 0 {
+                            break;
+                        }
+                        let command = String::from_utf8_lossy(&buf[..bytes_read]);
+                        println!("{}", command);
+                        stream.write_all(b"+PONG\r\n").await.unwrap();
                     }
-
-                    stream.write_all(b"+PONG\r\n").unwrap()
-                }
+                });
             }
-
             Err(e) => {
                 println!("error: {}", e)
             }
