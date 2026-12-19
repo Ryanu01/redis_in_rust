@@ -3,26 +3,55 @@ enum Command {
     Echo(String),
 }
 
-pub fn process_request(data: &[u8]) -> Vec<u8> {
+fn parse_command(data: &[u8]) -> Result<Command, String> {
     let input = String::from_utf8_lossy(data);
 
-    let parts: Vec<&str> = input.trim().split_whitespace().collect();
+    let mut parts = input.split("\r\n");
 
-    let command = match parts.first() {
-        Some(&"PING") => Ok(Command::Ping),
+    let array_len = parts
+        .next()
+        .ok_or("Missing array length")?
+        .strip_prefix('*')
+        .ok_or("Invalid RESP array")?
+        .parse::<usize>()
+        .map_err(|_| "Invalid array length")?;
 
-        Some(&"ECHO") => {
-            if parts.len() < 2 {
-                return b"-ERR ECHO requires a message\r\n".to_vec();
-            }
+    let mut args = Vec::new();
 
-            Ok(Command::Echo(parts[1..].join(" ")))
+    for _ in 0..array_len {
+        let len = parts
+            .next()
+            .ok_or("Missing array length")?
+            .strip_prefix("$")
+            .ok_or("Invalid bulk string")?
+            .parse::<usize>()
+            .map_err(|_| "Invalid bulk string length")?;
+
+        let value = parts.next().ok_or("Missing argument")?;
+
+        if value.len() != len {
+            return Err("Bulk string length mismatch".into());
         }
 
-        _ => Err("unknown command"),
-    };
+        args.push(value.to_string());
+    }
 
-    match command {
+    match args.first().map(|s| s.to_uppercase()).as_deref() {
+        Some("PING") => Ok(Command::Ping),
+
+        Some("ECHO") => {
+            let message = args.get(1).ok_or("ECHO requires message")?;
+            Ok(Command::Echo(message.clone()))
+        }
+
+        Some(cmd) => Err(format!("Unknow command: {}", cmd)),
+
+        None => Err("Empty command".into()),
+    }
+}
+
+pub fn process_request(data: &[u8]) -> Vec<u8> {
+    match parse_command(data) {
         Ok(Command::Ping) => b"+PONG\r\n".to_vec(),
 
         Ok(Command::Echo(message)) => format!("${}\r\n{}\r\n", message.len(), message).into_bytes(),
