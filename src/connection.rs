@@ -1,9 +1,15 @@
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpStream;
+use tokio::sync::Mutex;
 
 use crate::command;
+use std::collections::HashMap;
+use std::sync::Arc;
 
-pub async fn handle(mut stream: TcpStream) -> std::io::Result<()> {
+pub async fn handle(
+    mut stream: TcpStream,
+    db: Arc<Mutex<HashMap<String, String>>>,
+) -> std::io::Result<()> {
     let mut buf = [0; 512];
 
     loop {
@@ -13,7 +19,7 @@ pub async fn handle(mut stream: TcpStream) -> std::io::Result<()> {
             break;
         }
 
-        let response = command::process_request(&buf[..bytes_read]);
+        let response = command::process_request(&buf[..bytes_read], &db).await;
 
         stream.write_all(&response).await?;
     }
