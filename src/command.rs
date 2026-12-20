@@ -23,6 +23,7 @@ enum Command {
     Get(String),
     RPush(String, Vec<String>),
     LRange(String, isize, isize),
+    LPush(String, Vec<String>),
 }
 
 fn parse_command(data: &[u8]) -> Result<Command, String> {
@@ -111,6 +112,14 @@ fn parse_command(data: &[u8]) -> Result<Command, String> {
                 .map_err(|_| "Invalid start index")?;
 
             Ok(Command::LRange(args[1].clone(), start, stop))
+        }
+
+        Some("LPUSH") => {
+            if args.len() < 3 {
+                return Err("LPUSH requires a key and at least one value".into());
+            }
+
+            Ok(Command::LPush(args[1].clone(), args[2..].to_vec()))
         }
 
         Some(cmd) => Err(format!("Unknow command: {}", cmd)),
@@ -254,6 +263,55 @@ pub async fn process_request(
 
                 None => b"*0\r\n".to_vec(),
             }
+        }
+
+        Ok(Command::LPush(key, values)) => {
+            let mut db = db.lock().await;
+
+            let expired = db
+                .get(&key)
+                .and_then(|entry| entry.expires_at)
+                .is_some_and(|expiry| Instant::now() >= expiry);
+
+            if expired {
+                db.remove(&key);
+            }
+            let list_len = match db.get_mut(&key) {
+                Some(entry) => match &mut entry.data {
+                    RedisValue::List(list) => {
+                        for value in values {
+                            list.insert(0, value);
+                        }
+                        list.len()
+                    }
+
+                    RedisValue::String(_) => {
+                        return b"-WRONGTYPE Operation against a key holding the wrong kind of value\r\n".to_vec();
+                    }
+                },
+
+                None => {
+                    let list_len = values.len();
+
+                    let mut list = Vec::new();
+
+                    for value in values {
+                        list.insert(0, value);
+                    }
+
+                    db.insert(
+                        key,
+                        StoredValue {
+                            data: RedisValue::List(list),
+                            expires_at: None,
+                        },
+                    );
+
+                    list_len
+                }
+            };
+
+            format!(":{}\r\n", list_len).into_bytes()
         }
 
         Err(e) => format!("-ERR {}\r\n", e).into_bytes(),
