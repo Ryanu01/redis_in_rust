@@ -22,7 +22,7 @@ enum Command {
     Set(String, String, Option<u64>),
     Get(String),
     RPush(String, Vec<String>),
-    LRange(String, usize, usize),
+    LRange(String, isize, isize),
 }
 
 fn parse_command(data: &[u8]) -> Result<Command, String> {
@@ -103,11 +103,11 @@ fn parse_command(data: &[u8]) -> Result<Command, String> {
             }
 
             let start = args[2]
-                .parse::<usize>()
+                .parse::<isize>()
                 .map_err(|_| "Invalid start index")?;
 
             let stop = args[3]
-                .parse::<usize>()
+                .parse::<isize>()
                 .map_err(|_| "Invalid start index")?;
 
             Ok(Command::LRange(args[1].clone(), start, stop))
@@ -221,13 +221,24 @@ pub async fn process_request(
             match db.get(&key) {
                 Some(entry) => match &entry.data {
                     RedisValue::List(list) => {
-                        if start >= list.len() || start > stop {
+                        let len = list.len() as isize;
+
+                        let start = if start < 0 {
+                            (len + start).max(0)
+                        } else {
+                            start
+                        };
+
+                        let stop = if stop < 0 { (len + stop).max(0) } else { stop };
+
+                        if start >= len || start > stop || start >= len {
                             return b"*0\r\n".to_vec();
                         }
 
-                        let end = stop.min(list.len() - 1);
+                        let stop = stop.min(len - 1);
 
-                        let selected = &list[start..=end];
+                        let selected = &list[start as usize..=stop as usize];
+
                         let mut response = format!("*{}\r\n", selected.len());
 
                         for value in selected {
