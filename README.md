@@ -1,16 +1,26 @@
-### REDIS implementation in rust
+### Redis implementation in Rust
 
-
- Async TCP server built with Tokio, bound to `127.0.0.1:6379`
+- Async TCP server built with Tokio, bound to `127.0.0.1:6379`
 - Each connection handled in its own spawned async task
-- Shared in-memory key-value store (`Arc<Mutex<HashMap<String, StoredValue>>>`) across connections
-- RESP protocol parsing in `command.rs`:
-  - Parses RESP arrays (`*<n>`) and bulk strings (`$<len>`)
-  - Validates array length and bulk string length
+- Shared thread-safe in-memory store (`Arc<Db>` wrapping `Mutex<HashMap<...>>`) across connections
+- Modular layout:
+  - `src/server.rs` — listener and connection spawning
+  - `src/connection.rs` — per-connection read/write loop
+  - `src/resp.rs` — RESP request parsing and response encoding
+  - `src/db.rs` — storage types, list operations, and lazy expiry
+  - `src/command.rs` — command parsing and dispatch
+- RESP parser handles arrays (`*<n>`) and bulk strings (`$<len>`) with length validation
+- Supports string and list values; type mismatches return a `WRONGTYPE` error
 - Supported commands:
   - `PING` → `+PONG`
   - `ECHO <message>` → bulk string reply
-  - `SET <key> <value> [PX <milliseconds>]` → `+OK` (stores value, optional expiry)
-  - `GET <key>` → bulk string value, `$-1` if missing/expired
-- Expiry support: `PX` option sets a TTL; expired keys are removed lazily on `GET`
-- Error replies for unknown commands, invalid RESP, bad arguments, and unsupported options (`-ERR ...`)
+  - `SET <key> <value> [PX <milliseconds>]` → `+OK` (optional TTL)
+  - `GET <key>` → bulk string or `$-1`
+  - `RPUSH <key> <value> [<value> ...]` → integer new length
+  - `LPUSH <key> <value> [<value> ...]` → integer new length
+  - `LRANGE <key> <start> <stop>` → array of values (supports negative indices)
+  - `LLEN <key>` → integer length
+  - `LPOP <key> [<count>]` → bulk string or array of popped values
+- Expiry support: `PX` sets a TTL; expired keys are removed lazily on access
+- Error replies (`-ERR ...`) for unknown commands, invalid RESP, bad arguments, and unsupported options
+- Unit tests for all commands and RESP parsing/encoding: `cargo test`
