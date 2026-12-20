@@ -1,12 +1,12 @@
-use std::{collections::HashMap, sync::Arc};
+use std::sync::Arc;
 
-use tokio::{net::TcpListener, sync::Mutex};
+use tokio::net::TcpListener;
 
-use crate::{command::StoredValue, connection};
+use crate::{connection, db::Db};
 
 pub async fn run(addr: &str) -> std::io::Result<()> {
     let listner = TcpListener::bind(addr).await?;
-    let db = Arc::new(Mutex::new(HashMap::<String, StoredValue>::new()));
+    let db = Arc::new(Db::new());
     println!("Redis server listening on {}", addr);
 
     loop {
