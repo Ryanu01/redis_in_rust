@@ -24,6 +24,8 @@ enum Command {
     RPush(String, Vec<String>),
     LRange(String, isize, isize),
     LPush(String, Vec<String>),
+    LLen(String),
+    LPop(String, Option<usize>),
 }
 
 fn parse_command(data: &[u8]) -> Result<Command, String> {
@@ -120,6 +122,28 @@ fn parse_command(data: &[u8]) -> Result<Command, String> {
             }
 
             Ok(Command::LPush(args[1].clone(), args[2..].to_vec()))
+        }
+
+        Some("LLEN") => {
+            if args.len() != 2 {
+                return Err("LLEN requires a key".into());
+            }
+
+            Ok(Command::LLen(args[1].clone()))
+        }
+
+        Some("LPOP") => {
+            if args.len() != 2 && args.len() != 3 {
+                return Err("LPOP requires a key and an optional count".into());
+            }
+
+            let count = if args.len() == 3 {
+                Some(args[2].parse::<usize>().map_err(|_| "Invalid LPOP count")?)
+            } else {
+                None
+            };
+
+            Ok(Command::LPop(args[1].clone(), count))
         }
 
         Some(cmd) => Err(format!("Unknow command: {}", cmd)),
@@ -312,6 +336,82 @@ pub async fn process_request(
             };
 
             format!(":{}\r\n", list_len).into_bytes()
+        }
+
+        Ok(Command::LLen(key)) => {
+            let mut db = db.lock().await;
+
+            let expired = db
+                .get(&key)
+                .and_then(|entry| entry.expires_at)
+                .is_some_and(|expiry| Instant::now() >= expiry);
+
+            if expired {
+                db.remove(&key);
+            }
+
+            match db.get(&key) {
+                Some(entry) => match &entry.data {
+                    RedisValue::List(list) => format!(":{}\r\n", list.len()).into_bytes(),
+                    RedisValue::String(_) => {
+                        b"-WRONGTYPE Operation against a key holding the wrong kind of value\r\n"
+                            .to_vec()
+                    }
+                },
+                None => b":0\r\n".to_vec(),
+            }
+        }
+
+        Ok(Command::LPop(key, count)) => {
+            let mut db = db.lock().await;
+
+            let expired = db
+                .get(&key)
+                .and_then(|entry| entry.expires_at)
+                .is_some_and(|expiry| Instant::now() >= expiry);
+
+            if expired {
+                db.remove(&key);
+            }
+
+            match db.get_mut(&key) {
+                Some(entry) => match &mut entry.data {
+                    RedisValue::List(list) => match count {
+                        None => match list.is_empty() {
+                            true => b"$-1\r\n".to_vec(),
+
+                            false => {
+                                let value = list.remove(0);
+
+                                format!("${}\r\n{}\r\n", value.len(), value).into_bytes()
+                            }
+                        },
+
+                        Some(count) => {
+                            let remove_count = count.min(list.len());
+
+                            let removed: Vec<String> = list.drain(..remove_count).collect();
+
+                            let mut response = format!("*{}\r\n", removed.len());
+
+                            for value in removed {
+                                response.push_str(&format!("${}\r\n{}\r\n", value.len(), value));
+                            }
+                            response.into_bytes()
+                        }
+                    },
+
+                    RedisValue::String(_) => {
+                        b"-WRONGTYPE Operation against a key holding the wrong kind of value\r\n"
+                            .to_vec()
+                    }
+                },
+
+                None => match count {
+                    None => b"$-1\r\n".to_vec(),
+                    Some(_) => b"*0\r\n".to_vec(),
+                },
+            }
         }
 
         Err(e) => format!("-ERR {}\r\n", e).into_bytes(),
