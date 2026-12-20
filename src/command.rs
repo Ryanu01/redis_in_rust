@@ -13,6 +13,7 @@ enum Command {
     LPush(String, Vec<String>),
     LLen(String),
     LPop(String, Option<usize>),
+    BLPop(String, f64),
 }
 
 fn parse_command(data: &[u8]) -> Result<Command, String> {
@@ -103,6 +104,22 @@ fn parse_command(data: &[u8]) -> Result<Command, String> {
             Ok(Command::LPop(args[1].clone(), count))
         }
 
+        Some("BLPOP") => {
+            if args.len() != 3 {
+                return Err("BLPOP requires a key and timeout".into());
+            }
+
+            let timeout = args[2]
+                .parse::<f64>()
+                .map_err(|_| "Invalid BLPOP timeout")?;
+
+            if !timeout.is_finite() || timeout < 0.0 {
+                return Err("Invalid BLPOP timeout".into());
+            }
+
+            Ok(Command::BLPop(args[1].clone(), timeout))
+        }
+
         Some(cmd) => Err(format!("Unknow command: {}", cmd)),
 
         None => Err("Empty command".into()),
@@ -150,6 +167,14 @@ pub async fn process_request(data: &[u8], db: &Db) -> Vec<u8> {
             Ok(LPopResult::Value(Some(value))) => resp::bulk_string(&value),
             Ok(LPopResult::Value(None)) => resp::null_bulk(),
             Ok(LPopResult::Values(values)) => resp::bulk_array(&values),
+            Err(DbError::WrongType) => resp::wrongtype(),
+        },
+
+        Ok(Command::BLPop(key, timeout)) => match db.blpop(&key, timeout).await {
+            Ok(Some(value)) => resp::bulk_array(&[key, value]),
+
+            Ok(None) => resp::null_array(),
+
             Err(DbError::WrongType) => resp::wrongtype(),
         },
 

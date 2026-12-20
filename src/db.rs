@@ -1,9 +1,10 @@
 use std::{
     collections::HashMap,
+    sync::Arc,
     time::{Duration, Instant},
 };
 
-use tokio::sync::Mutex;
+use tokio::sync::{Mutex, Notify};
 
 pub enum RedisValue {
     String(String),
@@ -26,12 +27,14 @@ pub enum LPopResult {
 
 pub struct Db {
     data: Mutex<HashMap<String, StoredValue>>,
+    notifications: Mutex<HashMap<String, Arc<Notify>>>,
 }
 
 impl Db {
     pub fn new() -> Self {
         Self {
             data: Mutex::new(HashMap::new()),
+            notifications: Mutex::new(HashMap::new()),
         }
     }
 
@@ -71,33 +74,40 @@ impl Db {
     }
 
     pub async fn rpush(&self, key: String, values: Vec<String>) -> Result<usize, DbError> {
-        let mut db = self.data.lock().await;
+        let count = values.len();
 
-        Self::remove_if_expired(&mut db, &key);
+        let result = {
+            let mut db = self.data.lock().await;
 
-        match db.get_mut(&key) {
-            Some(entry) => match &mut entry.data {
-                RedisValue::List(list) => {
-                    list.extend(values);
-                    Ok(list.len())
+            Self::remove_if_expired(&mut db, &key);
+
+            match db.get_mut(&key) {
+                Some(entry) => match &mut entry.data {
+                    RedisValue::List(list) => {
+                        list.extend(values);
+                        Ok(list.len())
+                    }
+                    RedisValue::String(_) => Err(DbError::WrongType),
+                },
+
+                None => {
+                    db.insert(
+                        key.clone(),
+                        StoredValue {
+                            data: RedisValue::List(values),
+                            expires_at: None,
+                        },
+                    );
+
+                    Ok(count)
                 }
-                RedisValue::String(_) => Err(DbError::WrongType),
-            },
-
-            None => {
-                let list_len = values.len();
-
-                db.insert(
-                    key,
-                    StoredValue {
-                        data: RedisValue::List(values),
-                        expires_at: None,
-                    },
-                );
-
-                Ok(list_len)
             }
+        };
+
+        if result.is_ok() {
+            self.notify_waiters(&key, count).await;
         }
+        result
     }
 
     pub async fn lrange(
@@ -115,7 +125,11 @@ impl Db {
                 RedisValue::List(list) => {
                     let len = list.len() as isize;
 
-                    let start = if start < 0 { (len + start).max(0) } else { start };
+                    let start = if start < 0 {
+                        (len + start).max(0)
+                    } else {
+                        start
+                    };
 
                     let stop = if stop < 0 { (len + stop).max(0) } else { stop };
 
@@ -137,42 +151,52 @@ impl Db {
     }
 
     pub async fn lpush(&self, key: String, values: Vec<String>) -> Result<usize, DbError> {
-        let mut db = self.data.lock().await;
+        let count = values.len();
 
-        Self::remove_if_expired(&mut db, &key);
+        let result = {
+            let mut db = self.data.lock().await;
 
-        match db.get_mut(&key) {
-            Some(entry) => match &mut entry.data {
-                RedisValue::List(list) => {
+            Self::remove_if_expired(&mut db, &key);
+
+            match db.get_mut(&key) {
+                Some(entry) => match &mut entry.data {
+                    RedisValue::List(list) => {
+                        for value in values {
+                            list.insert(0, value);
+                        }
+                        Ok(list.len())
+                    }
+
+                    RedisValue::String(_) => Err(DbError::WrongType),
+                },
+
+                None => {
+                    let list_len = values.len();
+
+                    let mut list = Vec::new();
+
                     for value in values {
                         list.insert(0, value);
                     }
-                    Ok(list.len())
+
+                    db.insert(
+                        key.clone(),
+                        StoredValue {
+                            data: RedisValue::List(list),
+                            expires_at: None,
+                        },
+                    );
+
+                    Ok(list_len)
                 }
-
-                RedisValue::String(_) => Err(DbError::WrongType),
-            },
-
-            None => {
-                let list_len = values.len();
-
-                let mut list = Vec::new();
-
-                for value in values {
-                    list.insert(0, value);
-                }
-
-                db.insert(
-                    key,
-                    StoredValue {
-                        data: RedisValue::List(list),
-                        expires_at: None,
-                    },
-                );
-
-                Ok(list_len)
             }
+        };
+
+        if result.is_ok() {
+            self.notify_waiters(&key, count).await;
         }
+
+        result
     }
 
     pub async fn llen(&self, key: &str) -> Result<usize, DbError> {
@@ -223,6 +247,57 @@ impl Db {
                 None => Ok(LPopResult::Value(None)),
                 Some(_) => Ok(LPopResult::Values(Vec::new())),
             },
+        }
+    }
+
+    async fn get_notifier(&self, key: &str) -> Arc<Notify> {
+        let mut notifications = self.notifications.lock().await;
+        notifications
+            .entry(key.to_string())
+            .or_insert_with(|| Arc::new(Notify::new()))
+            .clone()
+    }
+
+    async fn notify_waiters(&self, key: &str, count: usize) {
+        let notifier = self.notifications.lock().await.get(key).cloned();
+
+        if let Some(notifier) = notifier {
+            for _ in 0..count {
+                notifier.notify_one();
+            }
+        }
+    }
+
+    pub async fn blpop(&self, key: &str, timeout: f64) -> Result<Option<String>, DbError> {
+        let notifier = self.get_notifier(key).await;
+        let wait_for_value = async {
+            loop {
+                let notified = notifier.notified();
+                tokio::pin!(notified);
+
+                notified.as_mut().enable();
+
+                match self.lpop(key, None).await? {
+                    LPopResult::Value(Some(value)) => {
+                        return Ok(Some(value));
+                    }
+
+                    LPopResult::Value(None) => {
+                        notified.await;
+                    }
+
+                    LPopResult::Values(_) => unreachable!(),
+                }
+            }
+        };
+
+        if timeout == 0.0 {
+            wait_for_value.await
+        } else {
+            match tokio::time::timeout(Duration::from_secs_f64(timeout), wait_for_value).await {
+                Ok(result) => result,
+                Err(_) => Ok(None),
+            }
         }
     }
 }

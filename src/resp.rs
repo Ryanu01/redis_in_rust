@@ -34,6 +34,10 @@ pub fn parse_request(data: &[u8]) -> Result<Vec<String>, String> {
     Ok(args)
 }
 
+pub fn null_array() -> Vec<u8> {
+    b"*-1\r\n".to_vec()
+}
+
 pub fn simple_string(value: &str) -> Vec<u8> {
     format!("+{}\r\n", value).into_bytes()
 }
