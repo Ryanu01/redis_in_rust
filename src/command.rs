@@ -6,8 +6,13 @@ use std::{
 
 use tokio::sync::Mutex;
 
+pub enum RedisValue {
+    String(String),
+    List(Vec<String>),
+}
+
 pub struct StoredValue {
-    value: String,
+    data: RedisValue,
     expires_at: Option<Instant>,
 }
 
@@ -16,6 +21,7 @@ enum Command {
     Echo(String),
     Set(String, String, Option<u64>),
     Get(String),
+    RPush(String, Vec<String>),
 }
 
 fn parse_command(data: &[u8]) -> Result<Command, String> {
@@ -82,6 +88,14 @@ fn parse_command(data: &[u8]) -> Result<Command, String> {
             Ok(Command::Get(key.clone()))
         }
 
+        Some("RPUSH") => {
+            if args.len() < 3 {
+                return Err("RPUSH requires a key and at least one value".into());
+            }
+
+            Ok(Command::RPush(args[1].clone(), args[2..].to_vec()))
+        }
+
         Some(cmd) => Err(format!("Unknow command: {}", cmd)),
 
         None => Err("Empty command".into()),
@@ -100,7 +114,10 @@ pub async fn process_request(
         Ok(Command::Set(key, value, expiry)) => {
             let expires_at = expiry.map(|ms| Instant::now() + Duration::from_millis(ms));
 
-            let stored = StoredValue { value, expires_at };
+            let stored = StoredValue {
+                data: RedisValue::String(value),
+                expires_at,
+            };
             db.lock().await.insert(key, stored);
             b"+OK\r\n".to_vec()
         }
@@ -118,12 +135,58 @@ pub async fn process_request(
             }
 
             match db.get(&key) {
-                Some(entry) => {
-                    format!("${}\r\n{}\r\n", entry.value.len(), entry.value).into_bytes()
-                }
+                Some(entry) => match &entry.data {
+                    RedisValue::String(value) => {
+                        format!("${}\r\n{}\r\n", value.len(), value).into_bytes()
+                    }
 
+                    RedisValue::List(_) => {
+                        b"-WRONGTYPE Operation against a key holding the wrong kind of value\r\n"
+                            .to_vec()
+                    }
+                },
                 None => b"$-1\r\n".to_vec(),
             }
+        }
+
+        Ok(Command::RPush(key, values)) => {
+            let mut db = db.lock().await;
+
+            let expiry = db
+                .get(&key)
+                .and_then(|entry| entry.expires_at)
+                .is_some_and(|expiry| Instant::now() >= expiry);
+
+            if expiry {
+                db.remove(&key);
+            }
+
+            let list_len = match db.get_mut(&key) {
+                Some(entry) => match &mut entry.data {
+                    RedisValue::List(list) => {
+                        list.extend(values);
+                        list.len()
+                    }
+                    RedisValue::String(_) => {
+                        return b"-WRONGTYPE Operation against a key holding the wrong kind of value\r\n".to_vec();
+                    }
+                },
+
+                None => {
+                    let list_len = values.len();
+
+                    db.insert(
+                        key,
+                        StoredValue {
+                            data: RedisValue::List(values),
+                            expires_at: None,
+                        },
+                    );
+
+                    list_len
+                }
+            };
+            format!(":{}\r\n", list_len).into_bytes()
         }
 
         Err(e) => format!("-ERR {}\r\n", e).into_bytes(),
