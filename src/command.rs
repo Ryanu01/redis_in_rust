@@ -22,6 +22,7 @@ enum Command {
     Set(String, String, Option<u64>),
     Get(String),
     RPush(String, Vec<String>),
+    LRange(String, usize, usize),
 }
 
 fn parse_command(data: &[u8]) -> Result<Command, String> {
@@ -96,6 +97,22 @@ fn parse_command(data: &[u8]) -> Result<Command, String> {
             Ok(Command::RPush(args[1].clone(), args[2..].to_vec()))
         }
 
+        Some("LRANGE") => {
+            if args.len() != 4 {
+                return Err("LRANGE requires a key, start and stop".into());
+            }
+
+            let start = args[2]
+                .parse::<usize>()
+                .map_err(|_| "Invalid start index")?;
+
+            let stop = args[3]
+                .parse::<usize>()
+                .map_err(|_| "Invalid start index")?;
+
+            Ok(Command::LRange(args[1].clone(), start, stop))
+        }
+
         Some(cmd) => Err(format!("Unknow command: {}", cmd)),
 
         None => Err("Empty command".into()),
@@ -152,12 +169,12 @@ pub async fn process_request(
         Ok(Command::RPush(key, values)) => {
             let mut db = db.lock().await;
 
-            let expiry = db
+            let expired = db
                 .get(&key)
                 .and_then(|entry| entry.expires_at)
                 .is_some_and(|expiry| Instant::now() >= expiry);
 
-            if expiry {
+            if expired {
                 db.remove(&key);
             }
 
@@ -187,6 +204,45 @@ pub async fn process_request(
                 }
             };
             format!(":{}\r\n", list_len).into_bytes()
+        }
+
+        Ok(Command::LRange(key, start, stop)) => {
+            let mut db = db.lock().await;
+
+            let expired = db
+                .get(&key)
+                .and_then(|entry| entry.expires_at)
+                .is_some_and(|expiry| Instant::now() >= expiry);
+
+            if expired {
+                db.remove(&key);
+            }
+
+            match db.get(&key) {
+                Some(entry) => match &entry.data {
+                    RedisValue::List(list) => {
+                        if start >= list.len() || start > stop {
+                            return b"*0\r\n".to_vec();
+                        }
+
+                        let end = stop.min(list.len() - 1);
+
+                        let selected = &list[start..=end];
+                        let mut response = format!("*{}\r\n", selected.len());
+
+                        for value in selected {
+                            response.push_str(&format!("${}\r\n{}\r\n", value.len(), value));
+                        }
+                        response.into_bytes()
+                    }
+                    RedisValue::String(_) => {
+                        b"-WRONGTYPE Operation against a key holding the wrong kind of value\r\n"
+                            .to_vec()
+                    }
+                },
+
+                None => b"*0\r\n".to_vec(),
+            }
         }
 
         Err(e) => format!("-ERR {}\r\n", e).into_bytes(),
