@@ -354,15 +354,48 @@ impl Db {
         id: String,
         fields: HashMap<String, String>,
     ) -> Result<String, DbError> {
+        let mut db = self.data.lock().await;
+
+        Self::remove_if_expired(&mut db, &key);
+        let id = if let Some(milliseconds) = id.strip_suffix("-*") {
+            let milliseconds = milliseconds
+                .parse::<u64>()
+                .map_err(|_| DbError::InvalidStreamId)?;
+
+            let last_id = match db.get(&key) {
+                Some(stored) => match &stored.data {
+                    RedisValue::Stream(entries) => {
+                        entries.last().map(|entry| parse_stream_id(&entry.id))
+                    }
+
+                    _ => return Err(DbError::InvalidStreamId),
+                },
+                None => None,
+            };
+
+            let sequence = match last_id {
+                Some(Ok((last_ms, last_seq))) if last_ms == milliseconds => {
+                    last_seq.checked_add(1).ok_or(DbError::InvalidStreamId)?
+                }
+
+                _ => {
+                    if milliseconds == 0 {
+                        1
+                    } else {
+                        0
+                    }
+                }
+            };
+            format!("{}-{}", milliseconds, sequence)
+        } else {
+            id
+        };
+
         let new_id = parse_stream_id(&id)?;
 
         if new_id == (0, 0) {
             return Err(DbError::InvalidStreamId);
         }
-
-        let mut db = self.data.lock().await;
-
-        Self::remove_if_expired(&mut db, &key);
 
         let entry = Streamentry {
             id: id.clone(),
