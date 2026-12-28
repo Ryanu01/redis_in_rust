@@ -7,10 +7,10 @@
   - `src/server.rs` — listener and connection spawning
   - `src/connection.rs` — per-connection read/write loop
   - `src/resp.rs` — RESP request parsing and response encoding
-  - `src/db.rs` — storage types, list operations, and lazy expiry
+  - `src/db.rs` — storage types, list/stream operations, blocking notifications, and lazy expiry
   - `src/command.rs` — command parsing and dispatch
 - RESP parser handles arrays (`*<n>`) and bulk strings (`$<len>`) with length validation
-- Supports string and list values; type mismatches return a `WRONGTYPE` error
+- Supports string, list, and stream values; type mismatches return a `WRONGTYPE` error
 - Supported commands:
   - `PING` → `+PONG`
   - `ECHO <message>` → bulk string reply
@@ -21,6 +21,10 @@
   - `LRANGE <key> <start> <stop>` → array of values (supports negative indices)
   - `LLEN <key>` → integer length
   - `LPOP <key> [<count>]` → bulk string or array of popped values
+  - `BLPOP <key> <timeout>` → blocks until a list value is available, then returns `[key, value]`; returns a null array on timeout (`timeout` in seconds, `0` blocks indefinitely)
+  - `TYPE <key>` → simple-string key type: `string`, `list`, `stream`, or `none`
+  - `XADD <key> <id> <field> <value> [...]` → appends a stream entry and returns its ID; supports `*` and `<milliseconds>-*` auto-generated IDs, requires IDs greater than `0-0` and strictly increasing
+- List waiters are notified when `RPUSH` or `LPUSH` adds values
 - Expiry support: `PX` sets a TTL; expired keys are removed lazily on access
 - Error replies (`-ERR ...`) for unknown commands, invalid RESP, bad arguments, and unsupported options
-- Unit tests for all commands and RESP parsing/encoding: `cargo test`
+- Unit tests for commands and RESP parsing/encoding: `cargo test`
