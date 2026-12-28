@@ -1,7 +1,7 @@
 use std::{
     collections::HashMap,
     sync::Arc,
-    time::{Duration, Instant},
+    time::{Duration, Instant, SystemTime, UNIX_EPOCH},
 };
 
 use tokio::sync::{Mutex, Notify};
@@ -36,6 +36,14 @@ pub enum LPopResult {
 pub struct Db {
     data: Mutex<HashMap<String, StoredValue>>,
     notifications: Mutex<HashMap<String, Arc<Notify>>>,
+}
+
+fn current_timestamp_ms() -> Result<u64, DbError> {
+    let duration = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map_err(|_| DbError::InvalidStreamId)?;
+
+    Ok(duration.as_millis() as u64)
 }
 
 fn parse_stream_id(id: &str) -> Result<(u64, u64), DbError> {
@@ -347,7 +355,6 @@ impl Db {
             None => None,
         }
     }
-
     pub async fn xadd(
         &self,
         key: String,
@@ -357,35 +364,46 @@ impl Db {
         let mut db = self.data.lock().await;
 
         Self::remove_if_expired(&mut db, &key);
-        let id = if let Some(milliseconds) = id.strip_suffix("-*") {
+
+        let last_id = match db.get(&key) {
+            Some(stored) => match &stored.data {
+                RedisValue::Stream(entries) => entries
+                    .last()
+                    .map(|entry| parse_stream_id(&entry.id))
+                    .transpose()?,
+                _ => return Err(DbError::WrongType),
+            },
+            None => None,
+        };
+
+        let id = if id == "*" {
+            let now = current_timestamp_ms()?;
+
+            let (milliseconds, sequence) = match last_id {
+                Some((last_ms, last_seq)) if now <= last_ms => (
+                    last_ms,
+                    last_seq.checked_add(1).ok_or(DbError::InvalidStreamId)?,
+                ),
+
+                _ => (now, 0),
+            };
+
+            format!("{}-{}", milliseconds, sequence)
+        } else if let Some(milliseconds) = id.strip_suffix("-*") {
             let milliseconds = milliseconds
                 .parse::<u64>()
                 .map_err(|_| DbError::InvalidStreamId)?;
 
-            let last_id = match db.get(&key) {
-                Some(stored) => match &stored.data {
-                    RedisValue::Stream(entries) => {
-                        entries.last().map(|entry| parse_stream_id(&entry.id))
-                    }
-
-                    _ => return Err(DbError::InvalidStreamId),
-                },
-                None => None,
-            };
-
             let sequence = match last_id {
-                Some(Ok((last_ms, last_seq))) if last_ms == milliseconds => {
+                Some((last_ms, last_seq)) if last_ms == milliseconds => {
                     last_seq.checked_add(1).ok_or(DbError::InvalidStreamId)?
                 }
 
-                _ => {
-                    if milliseconds == 0 {
-                        1
-                    } else {
-                        0
-                    }
-                }
+                _ if milliseconds == 0 => 1,
+
+                _ => 0,
             };
+
             format!("{}-{}", milliseconds, sequence)
         } else {
             id
@@ -397,6 +415,12 @@ impl Db {
             return Err(DbError::InvalidStreamId);
         }
 
+        if let Some(last_id) = last_id {
+            if new_id <= last_id {
+                return Err(DbError::StreamIdNotGreater);
+            }
+        }
+
         let entry = Streamentry {
             id: id.clone(),
             fields,
@@ -405,16 +429,8 @@ impl Db {
         match db.get_mut(&key) {
             Some(stored) => match &mut stored.data {
                 RedisValue::Stream(entries) => {
-                    if let Some(last_entry) = entries.last() {
-                        let last_id = parse_stream_id(&last_entry.id)?;
-
-                        if new_id <= last_id {
-                            return Err(DbError::StreamIdNotGreater);
-                        }
-                    }
                     entries.push(entry);
                 }
-
                 _ => return Err(DbError::WrongType),
             },
 
@@ -432,3 +448,4 @@ impl Db {
         Ok(id)
     }
 }
+
