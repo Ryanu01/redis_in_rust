@@ -1,3 +1,5 @@
+use std::collections::HashMap;
+
 use crate::{
     db::{Db, DbError, LPopResult},
     resp,
@@ -14,6 +16,8 @@ enum Command {
     LLen(String),
     LPop(String, Option<usize>),
     BLPop(String, f64),
+    Type(String),
+    Xadd(String, String, HashMap<String, String>),
 }
 
 fn parse_command(data: &[u8]) -> Result<Command, String> {
@@ -120,6 +124,31 @@ fn parse_command(data: &[u8]) -> Result<Command, String> {
             Ok(Command::BLPop(args[1].clone(), timeout))
         }
 
+        Some("TYPE") => {
+            if args.len() != 2 {
+                return Err("TYPE requires exactly one key".into());
+            }
+
+            Ok(Command::Type(args[1].clone()))
+        }
+
+        Some("XADD") => {
+            if args.len() < 4 {
+                return Err("XADD requires a key, ID and field-value pairs".into());
+            }
+
+            let key = args[1].clone();
+            let id = args[2].clone();
+
+            let mut fields = HashMap::new();
+
+            for pair in args[3..].chunks_exact(2) {
+                fields.insert(pair[0].clone(), pair[1].clone());
+            }
+
+            Ok(Command::Xadd(key, id, fields))
+        }
+
         Some(cmd) => Err(format!("Unknow command: {}", cmd)),
 
         None => Err("Empty command".into()),
@@ -175,6 +204,16 @@ pub async fn process_request(data: &[u8], db: &Db) -> Vec<u8> {
 
             Ok(None) => resp::null_array(),
 
+            Err(DbError::WrongType) => resp::wrongtype(),
+        },
+
+        Ok(Command::Type(key)) => match db.key_type(&key).await {
+            Some(value_type) => resp::simple_string(value_type),
+            None => resp::simple_string("none"),
+        },
+
+        Ok(Command::Xadd(key, id, fields)) => match db.xadd(key, id, fields).await {
+            Ok(id) => resp::bulk_string(&id),
             Err(DbError::WrongType) => resp::wrongtype(),
         },
 

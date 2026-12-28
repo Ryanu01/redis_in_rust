@@ -9,6 +9,12 @@ use tokio::sync::{Mutex, Notify};
 pub enum RedisValue {
     String(String),
     List(Vec<String>),
+    Stream(Vec<Streamentry>),
+}
+#[allow(dead_code)]
+pub struct Streamentry {
+    pub id: String,
+    pub fields: HashMap<String, String>,
 }
 
 pub struct StoredValue {
@@ -18,6 +24,8 @@ pub struct StoredValue {
 
 pub enum DbError {
     WrongType,
+    InvalidStreamId,
+    StreamIdNotGreater,
 }
 
 pub enum LPopResult {
@@ -68,6 +76,7 @@ impl Db {
             Some(entry) => match &entry.data {
                 RedisValue::String(value) => Ok(Some(value.clone())),
                 RedisValue::List(_) => Err(DbError::WrongType),
+                RedisValue::Stream(_) => Err(DbError::WrongType),
             },
             None => Ok(None),
         }
@@ -88,6 +97,8 @@ impl Db {
                         Ok(list.len())
                     }
                     RedisValue::String(_) => Err(DbError::WrongType),
+
+                    RedisValue::Stream(_) => Err(DbError::WrongType),
                 },
 
                 None => {
@@ -144,6 +155,8 @@ impl Db {
                     Ok(selected.to_vec())
                 }
                 RedisValue::String(_) => Err(DbError::WrongType),
+
+                RedisValue::Stream(_) => Err(DbError::WrongType),
             },
 
             None => Ok(Vec::new()),
@@ -168,6 +181,8 @@ impl Db {
                     }
 
                     RedisValue::String(_) => Err(DbError::WrongType),
+
+                    RedisValue::Stream(_) => Err(DbError::WrongType),
                 },
 
                 None => {
@@ -207,6 +222,8 @@ impl Db {
         match db.get(key) {
             Some(entry) => match &entry.data {
                 RedisValue::List(list) => Ok(list.len()),
+
+                RedisValue::Stream(_) => Err(DbError::WrongType),
                 RedisValue::String(_) => Err(DbError::WrongType),
             },
             None => Ok(0),
@@ -240,6 +257,7 @@ impl Db {
                     }
                 },
 
+                RedisValue::Stream(_) => Err(DbError::WrongType),
                 RedisValue::String(_) => Err(DbError::WrongType),
             },
 
@@ -299,5 +317,58 @@ impl Db {
                 Err(_) => Ok(None),
             }
         }
+    }
+
+    pub async fn key_type(&self, key: &str) -> Option<&'static str> {
+        let mut db = self.data.lock().await;
+
+        Self::remove_if_expired(&mut db, key);
+
+        match db.get(key) {
+            Some(entry) => match &entry.data {
+                RedisValue::String(_) => Some("string"),
+                RedisValue::List(_) => Some("list"),
+                RedisValue::Stream(_) => Some("stream"),
+            },
+            None => None,
+        }
+    }
+
+    pub async fn xadd(
+        &self,
+        key: String,
+        id: String,
+        fields: HashMap<String, String>,
+    ) -> Result<String, DbError> {
+        let mut db = self.data.lock().await;
+
+        Self::remove_if_expired(&mut db, &key);
+
+        let entry = Streamentry {
+            id: id.clone(),
+            fields,
+        };
+
+        match db.get_mut(&key) {
+            Some(stored) => match &mut stored.data {
+                RedisValue::Stream(entries) => {
+                    entries.push(entry);
+                }
+
+                _ => return Err(DbError::WrongType),
+            },
+
+            None => {
+                db.insert(
+                    key,
+                    StoredValue {
+                        data: RedisValue::Stream(vec![entry]),
+                        expires_at: None,
+                    },
+                );
+            }
+        }
+
+        Ok(id)
     }
 }
