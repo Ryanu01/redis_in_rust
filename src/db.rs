@@ -38,6 +38,20 @@ pub struct Db {
     notifications: Mutex<HashMap<String, Arc<Notify>>>,
 }
 
+fn parse_stream_id(id: &str) -> Result<(u64, u64), DbError> {
+    let (milliseconds, sequence) = id.split_once('-').ok_or(DbError::InvalidStreamId)?;
+
+    let milliseconds = milliseconds
+        .parse::<u64>()
+        .map_err(|_| DbError::InvalidStreamId)?;
+
+    let sequence = sequence
+        .parse::<u64>()
+        .map_err(|_| DbError::InvalidStreamId)?;
+
+    Ok((milliseconds, sequence))
+}
+
 impl Db {
     pub fn new() -> Self {
         Self {
@@ -340,6 +354,12 @@ impl Db {
         id: String,
         fields: HashMap<String, String>,
     ) -> Result<String, DbError> {
+        let new_id = parse_stream_id(&id)?;
+
+        if new_id == (0, 0) {
+            return Err(DbError::InvalidStreamId);
+        }
+
         let mut db = self.data.lock().await;
 
         Self::remove_if_expired(&mut db, &key);
@@ -352,6 +372,13 @@ impl Db {
         match db.get_mut(&key) {
             Some(stored) => match &mut stored.data {
                 RedisValue::Stream(entries) => {
+                    if let Some(last_entry) = entries.last() {
+                        let last_id = parse_stream_id(&last_entry.id)?;
+
+                        if new_id <= last_id {
+                            return Err(DbError::StreamIdNotGreater);
+                        }
+                    }
                     entries.push(entry);
                 }
 

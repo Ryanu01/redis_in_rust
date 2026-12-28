@@ -170,26 +170,35 @@ pub async fn process_request(data: &[u8], db: &Db) -> Vec<u8> {
             Ok(Some(value)) => resp::bulk_string(&value),
             Ok(None) => resp::null_bulk(),
             Err(DbError::WrongType) => resp::wrongtype(),
+            Err(_) => resp::wrongtype(),
         },
 
         Ok(Command::RPush(key, values)) => match db.rpush(key, values).await {
             Ok(list_len) => resp::integer(list_len),
             Err(DbError::WrongType) => resp::wrongtype(),
+
+            Err(_) => resp::wrongtype(),
         },
 
         Ok(Command::LRange(key, start, stop)) => match db.lrange(&key, start, stop).await {
             Ok(values) => resp::bulk_array(&values),
             Err(DbError::WrongType) => resp::wrongtype(),
+
+            Err(_) => resp::wrongtype(),
         },
 
         Ok(Command::LPush(key, values)) => match db.lpush(key, values).await {
             Ok(list_len) => resp::integer(list_len),
             Err(DbError::WrongType) => resp::wrongtype(),
+
+            Err(_) => resp::wrongtype(),
         },
 
         Ok(Command::LLen(key)) => match db.llen(&key).await {
             Ok(list_len) => resp::integer(list_len),
             Err(DbError::WrongType) => resp::wrongtype(),
+
+            Err(_) => resp::wrongtype(),
         },
 
         Ok(Command::LPop(key, count)) => match db.lpop(&key, count).await {
@@ -197,6 +206,8 @@ pub async fn process_request(data: &[u8], db: &Db) -> Vec<u8> {
             Ok(LPopResult::Value(None)) => resp::null_bulk(),
             Ok(LPopResult::Values(values)) => resp::bulk_array(&values),
             Err(DbError::WrongType) => resp::wrongtype(),
+
+            Err(_) => resp::wrongtype(),
         },
 
         Ok(Command::BLPop(key, timeout)) => match db.blpop(&key, timeout).await {
@@ -205,6 +216,8 @@ pub async fn process_request(data: &[u8], db: &Db) -> Vec<u8> {
             Ok(None) => resp::null_array(),
 
             Err(DbError::WrongType) => resp::wrongtype(),
+
+            Err(_) => resp::wrongtype(),
         },
 
         Ok(Command::Type(key)) => match db.key_type(&key).await {
@@ -215,6 +228,13 @@ pub async fn process_request(data: &[u8], db: &Db) -> Vec<u8> {
         Ok(Command::Xadd(key, id, fields)) => match db.xadd(key, id, fields).await {
             Ok(id) => resp::bulk_string(&id),
             Err(DbError::WrongType) => resp::wrongtype(),
+            Err(DbError::InvalidStreamId) => {
+                resp::error("The ID specified in XADD must be greater than 0-0")
+            }
+
+            Err(DbError::StreamIdNotGreater) => resp::error(
+                "The ID specified in XADD is equal or smaller than the target stream top item",
+            ),
         },
 
         Err(e) => resp::error(&e),
