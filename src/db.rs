@@ -66,6 +66,10 @@ fn parse_range_id(id: &str, is_end: bool) -> Result<(u64, u64), DbError> {
     if id == "-" {
         return Ok((0, 0));
     }
+
+    if id == "+" {
+        return Ok((u64::MAX, u64::MAX));
+    }
     if let Some((milliseconds, sequence)) = id.split_once('-') {
         let milliseconds = milliseconds
             .parse::<u64>()
