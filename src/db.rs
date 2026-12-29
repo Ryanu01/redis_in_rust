@@ -63,6 +63,9 @@ fn parse_stream_id(id: &str) -> Result<(u64, u64), DbError> {
 }
 
 fn parse_range_id(id: &str, is_end: bool) -> Result<(u64, u64), DbError> {
+    if id == "-" {
+        return Ok((0, 0));
+    }
     if let Some((milliseconds, sequence)) = id.split_once('-') {
         let milliseconds = milliseconds
             .parse::<u64>()
