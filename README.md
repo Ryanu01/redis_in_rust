@@ -24,6 +24,7 @@
   - `BLPOP <key> <timeout>` → blocks until a list value is available, then returns `[key, value]`; returns a null array on timeout (`timeout` in seconds, `0` blocks indefinitely)
   - `TYPE <key>` → simple-string key type: `string`, `list`, `stream`, or `none`
   - `XADD <key> <id> <field> <value> [...]` → appends a stream entry and returns its ID; supports `*` and `<milliseconds>-*` auto-generated IDs, requires IDs greater than `0-0` and strictly increasing
+  - `XRANGE <key> <start> <end>` → returns stream entries in the range as `[id, [field, value, ...]]` arrays; supports `-`, `+`, `<milliseconds>`, and `<milliseconds>-<sequence>` bounds
 - List waiters are notified when `RPUSH` or `LPUSH` adds values
 - Expiry support: `PX` sets a TTL; expired keys are removed lazily on access
 - Error replies (`-ERR ...`) for unknown commands, invalid RESP, bad arguments, and unsupported options
