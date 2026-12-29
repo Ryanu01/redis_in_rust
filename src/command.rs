@@ -1,5 +1,3 @@
-use std::collections::HashMap;
-
 use crate::{
     db::{Db, DbError, LPopResult},
     resp,
@@ -17,7 +15,8 @@ enum Command {
     LPop(String, Option<usize>),
     BLPop(String, f64),
     Type(String),
-    Xadd(String, String, HashMap<String, String>),
+    Xadd(String, String, Vec<(String, String)>),
+    Xrange(String, String, String),
 }
 
 fn parse_command(data: &[u8]) -> Result<Command, String> {
@@ -133,20 +132,31 @@ fn parse_command(data: &[u8]) -> Result<Command, String> {
         }
 
         Some("XADD") => {
-            if args.len() < 4 {
+            if args.len() < 5 || (args.len() - 3) % 2 != 0 {
                 return Err("XADD requires a key, ID and field-value pairs".into());
             }
-
             let key = args[1].clone();
             let id = args[2].clone();
 
-            let mut fields = HashMap::new();
+            let mut fields = Vec::new();
 
             for pair in args[3..].chunks_exact(2) {
-                fields.insert(pair[0].clone(), pair[1].clone());
+                fields.push((pair[0].clone(), pair[1].clone()));
             }
 
             Ok(Command::Xadd(key, id, fields))
+        }
+
+        Some("XRANGE") => {
+            if args.len() != 4 {
+                return Err("Err wrong number of arguments for 'xrange' command".into());
+            }
+
+            Ok(Command::Xrange(
+                args[1].clone(),
+                args[2].clone(),
+                args[3].clone(),
+            ))
         }
 
         Some(cmd) => Err(format!("Unknow command: {}", cmd)),
@@ -236,7 +246,32 @@ pub async fn process_request(data: &[u8], db: &Db) -> Vec<u8> {
                 "The ID specified in XADD is equal or smaller than the target stream top item",
             ),
         },
+        Ok(Command::Xrange(key, start, end)) => match db.xrange(key, start, end).await {
+            Ok(entries) => {
+                let mut encoded_entries: Vec<Vec<u8>> = Vec::new();
 
+                for entry in entries {
+                    let fields: Vec<String> = entry
+                        .fields
+                        .into_iter()
+                        .flat_map(|(field, value)| vec![field, value])
+                        .collect();
+
+                    let encoded_entry =
+                        resp::array(&[resp::bulk_string(&entry.id), resp::bulk_array(&fields)]);
+
+                    encoded_entries.push(encoded_entry);
+                }
+
+                resp::array(&encoded_entries)
+            }
+
+            Err(DbError::WrongType) => resp::wrongtype(),
+
+            Err(DbError::InvalidStreamId) => resp::error("Invalid stream ID"),
+
+            Err(_) => resp::error("XRANGE failed"),
+        },
         Err(e) => resp::error(&e),
     }
 }

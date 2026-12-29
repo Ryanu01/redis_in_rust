@@ -33,7 +33,15 @@ pub fn parse_request(data: &[u8]) -> Result<Vec<String>, String> {
 
     Ok(args)
 }
+pub fn array(elements: &[Vec<u8>]) -> Vec<u8> {
+    let mut response = format!("*{}\r\n", elements.len()).into_bytes();
 
+    for element in elements {
+        response.extend_from_slice(element);
+    }
+
+    response
+}
 pub fn null_array() -> Vec<u8> {
     b"*-1\r\n".to_vec()
 }

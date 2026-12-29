@@ -12,9 +12,10 @@ pub enum RedisValue {
     Stream(Vec<Streamentry>),
 }
 #[allow(dead_code)]
+#[derive(Clone, Debug)]
 pub struct Streamentry {
     pub id: String,
-    pub fields: HashMap<String, String>,
+    pub fields: Vec<(String, String)>,
 }
 
 pub struct StoredValue {
@@ -22,6 +23,7 @@ pub struct StoredValue {
     expires_at: Option<Instant>,
 }
 
+#[derive(Debug)]
 pub enum DbError {
     WrongType,
     InvalidStreamId,
@@ -58,6 +60,26 @@ fn parse_stream_id(id: &str) -> Result<(u64, u64), DbError> {
         .map_err(|_| DbError::InvalidStreamId)?;
 
     Ok((milliseconds, sequence))
+}
+
+fn parse_range_id(id: &str, is_end: bool) -> Result<(u64, u64), DbError> {
+    if let Some((milliseconds, sequence)) = id.split_once('-') {
+        let milliseconds = milliseconds
+            .parse::<u64>()
+            .map_err(|_| DbError::InvalidStreamId)?;
+
+        let sequence = sequence
+            .parse::<u64>()
+            .map_err(|_| DbError::InvalidStreamId)?;
+
+        Ok((milliseconds, sequence))
+    } else {
+        let milliseconds = id.parse::<u64>().map_err(|_| DbError::InvalidStreamId)?;
+
+        let sequence = if is_end { u64::MAX } else { 0 };
+
+        Ok((milliseconds, sequence))
+    }
 }
 
 impl Db {
@@ -359,7 +381,7 @@ impl Db {
         &self,
         key: String,
         id: String,
-        fields: HashMap<String, String>,
+        fields: Vec<(String, String)>,
     ) -> Result<String, DbError> {
         let mut db = self.data.lock().await;
 
@@ -447,5 +469,43 @@ impl Db {
 
         Ok(id)
     }
-}
 
+    pub async fn xrange(
+        &self,
+        key: String,
+        start: String,
+        end: String,
+    ) -> Result<Vec<Streamentry>, DbError> {
+        let start_id = parse_range_id(&start, false)?;
+        let end_id = parse_range_id(&end, true)?;
+
+        if start_id > end_id {
+            return Ok(Vec::new());
+        }
+
+        let mut db = self.data.lock().await;
+        Self::remove_if_expired(&mut db, &key);
+
+        let stored = match db.get(&key) {
+            Some(stored) => stored,
+            None => return Ok(Vec::new()),
+        };
+        let entries = match &stored.data {
+            RedisValue::Stream(entries) => entries,
+            _ => return Err(DbError::WrongType),
+        };
+
+        let result = entries
+            .iter()
+            .filter(|entry| {
+                let entry_id = parse_stream_id(&entry.id)
+                    .expect("Stream entries should always have valid IDs");
+
+                entry_id >= start_id && entry_id <= end_id
+            })
+            .cloned()
+            .collect();
+
+        Ok(result)
+    }
+}
