@@ -27,6 +27,7 @@ enum Command {
     Multi,
     Exec,
     Discard,
+    Watch(Vec<String>),
 }
 
 fn parse_command(data: &[u8]) -> Result<Command, String> {
@@ -243,6 +244,14 @@ fn parse_command(data: &[u8]) -> Result<Command, String> {
             }
 
             Ok(Command::Discard)
+        }
+
+        Some("WATCH") => {
+            if args.len() < 2 {
+                return Err("WATCH requires a key".into());
+            }
+
+            Ok(Command::Watch(args[1..].to_vec()))
         }
 
         Some(cmd) => Err(format!("Unknow command: {}", cmd)),
@@ -485,6 +494,8 @@ pub async fn process_request(data: &[u8], db: &Db, transactions: &mut Transactio
         }
 
         Ok(Command::Discard) => resp::error("DISCARD without MULTI"),
+
+        Ok(Command::Watch(_)) => resp::simple_string("OK"),
 
         Err(e) => resp::error(&e),
     }
