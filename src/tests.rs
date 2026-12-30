@@ -14,9 +14,23 @@ fn encode_request(args: &[&str]) -> Vec<u8> {
 }
 
 async fn process(db: &Db, args: &[&str]) -> String {
-    process_raw(db, &encode_request(args)).await
+    let mut transaction = command::TransactionState::default();
+    process_with_state(db, &mut transaction, args).await
 }
 
-async fn process_raw(db: &Db, data: &[u8]) -> String {
-    String::from_utf8(command::process_request(data, db).await).expect("response should be UTF-8")
+async fn process_with_state(
+    db: &Db,
+    transaction: &mut command::TransactionState,
+    args: &[&str],
+) -> String {
+    process_raw_with_state(db, transaction, &encode_request(args)).await
+}
+
+async fn process_raw_with_state(
+    db: &Db,
+    transaction: &mut command::TransactionState,
+    data: &[u8],
+) -> String {
+    String::from_utf8(command::process_request(data, db, transaction).await)
+        .expect("response should be UTF-8")
 }

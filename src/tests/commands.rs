@@ -1,5 +1,7 @@
-use super::process;
-use crate::db::Db;
+use std::time::Duration;
+
+use super::{process, process_with_state};
+use crate::{command::TransactionState, db::Db};
 
 const WRONGTYPE: &str = "-WRONGTYPE Operation against a key holding the wrong kind of value\r\n";
 
@@ -13,10 +15,7 @@ async fn ping_returns_pong() {
 #[tokio::test]
 async fn echo_returns_message() {
     let db = Db::new();
-    assert_eq!(
-        process(&db, &["ECHO", "hello"]).await,
-        "$5\r\nhello\r\n"
-    );
+    assert_eq!(process(&db, &["ECHO", "hello"]).await, "$5\r\nhello\r\n");
     assert_eq!(
         process(&db, &["ECHO", "hello world"]).await,
         "$11\r\nhello world\r\n"
@@ -36,10 +35,7 @@ async fn echo_missing_argument_returns_error() {
 async fn set_stores_value_that_get_returns() {
     let db = Db::new();
     assert_eq!(process(&db, &["SET", "key", "value"]).await, "+OK\r\n");
-    assert_eq!(
-        process(&db, &["GET", "key"]).await,
-        "$5\r\nvalue\r\n"
-    );
+    assert_eq!(process(&db, &["GET", "key"]).await, "$5\r\nvalue\r\n");
 
     assert_eq!(process(&db, &["SET", "key", "new"]).await, "+OK\r\n");
     assert_eq!(process(&db, &["GET", "key"]).await, "$3\r\nnew\r\n");
@@ -53,10 +49,7 @@ async fn set_with_px_sets_expiry() {
         process(&db, &["SET", "session", "token", "PX", "60000"]).await,
         "+OK\r\n"
     );
-    assert_eq!(
-        process(&db, &["GET", "session"]).await,
-        "$5\r\ntoken\r\n"
-    );
+    assert_eq!(process(&db, &["GET", "session"]).await, "$5\r\ntoken\r\n");
 
     assert_eq!(
         process(&db, &["SET", "expired", "value", "PX", "0"]).await,
@@ -101,10 +94,7 @@ async fn get_returns_wrongtype_for_list() {
 async fn rpush_creates_and_extends_list() {
     let db = Db::new();
 
-    assert_eq!(
-        process(&db, &["RPUSH", "list", "a", "b"]).await,
-        ":2\r\n"
-    );
+    assert_eq!(process(&db, &["RPUSH", "list", "a", "b"]).await, ":2\r\n");
     assert_eq!(process(&db, &["RPUSH", "list", "c"]).await, ":3\r\n");
     assert_eq!(
         process(&db, &["LRANGE", "list", "0", "-1"]).await,
@@ -122,10 +112,7 @@ async fn rpush_rejects_invalid_arguments_and_wrongtype() {
     );
 
     process(&db, &["SET", "key", "value"]).await;
-    assert_eq!(
-        process(&db, &["RPUSH", "key", "item"]).await,
-        WRONGTYPE
-    );
+    assert_eq!(process(&db, &["RPUSH", "key", "item"]).await, WRONGTYPE);
 }
 
 #[tokio::test]
@@ -153,10 +140,7 @@ async fn lrange_returns_requested_ranges() {
         process(&db, &["LRANGE", "list", "10", "20"]).await,
         "*0\r\n"
     );
-    assert_eq!(
-        process(&db, &["LRANGE", "list", "2", "1"]).await,
-        "*0\r\n"
-    );
+    assert_eq!(process(&db, &["LRANGE", "list", "2", "1"]).await, "*0\r\n");
 }
 
 #[tokio::test]
@@ -189,10 +173,7 @@ async fn lrange_rejects_invalid_arguments_and_wrongtype() {
     );
 
     process(&db, &["SET", "key", "value"]).await;
-    assert_eq!(
-        process(&db, &["LRANGE", "key", "0", "-1"]).await,
-        WRONGTYPE
-    );
+    assert_eq!(process(&db, &["LRANGE", "key", "0", "-1"]).await, WRONGTYPE);
 }
 
 #[tokio::test]
@@ -222,10 +203,7 @@ async fn lpush_rejects_invalid_arguments_and_wrongtype() {
     );
 
     process(&db, &["SET", "key", "value"]).await;
-    assert_eq!(
-        process(&db, &["LPUSH", "key", "item"]).await,
-        WRONGTYPE
-    );
+    assert_eq!(process(&db, &["LPUSH", "key", "item"]).await, WRONGTYPE);
 }
 
 #[tokio::test]
@@ -312,4 +290,598 @@ async fn unknown_command_returns_error() {
 async fn empty_command_returns_error() {
     let db = Db::new();
     assert_eq!(process(&db, &[]).await, "-ERR Empty command\r\n");
+}
+
+#[tokio::test]
+async fn blpop_pops_from_existing_list() {
+    let db = Db::new();
+    process(&db, &["RPUSH", "list", "a", "b"]).await;
+
+    assert_eq!(
+        process(&db, &["BLPOP", "list", "1"]).await,
+        "*2\r\n$4\r\nlist\r\n$1\r\na\r\n"
+    );
+    assert_eq!(process(&db, &["LPOP", "list"]).await, "$1\r\nb\r\n");
+}
+
+#[tokio::test]
+async fn blpop_returns_null_array_on_timeout() {
+    let db = Db::new();
+    assert_eq!(process(&db, &["BLPOP", "missing", "0.01"]).await, "*-1\r\n");
+}
+
+#[tokio::test]
+async fn blpop_waits_until_push() {
+    let db = Db::new();
+
+    let (pop, push) = tokio::join!(process(&db, &["BLPOP", "list", "1"]), async {
+        tokio::time::sleep(Duration::from_millis(20)).await;
+        process(&db, &["RPUSH", "list", "value"]).await
+    });
+
+    assert_eq!(push, ":1\r\n");
+    assert_eq!(pop, "*2\r\n$4\r\nlist\r\n$5\r\nvalue\r\n");
+}
+
+#[tokio::test]
+async fn blpop_rejects_invalid_arguments_and_wrongtype() {
+    let db = Db::new();
+
+    assert_eq!(
+        process(&db, &["BLPOP", "list"]).await,
+        "-ERR BLPOP requires a key and timeout\r\n"
+    );
+    assert_eq!(
+        process(&db, &["BLPOP", "list", "bad"]).await,
+        "-ERR Invalid BLPOP timeout\r\n"
+    );
+    assert_eq!(
+        process(&db, &["BLPOP", "list", "-1"]).await,
+        "-ERR Invalid BLPOP timeout\r\n"
+    );
+
+    process(&db, &["SET", "key", "value"]).await;
+    assert_eq!(process(&db, &["BLPOP", "key", "1"]).await, WRONGTYPE);
+}
+
+#[tokio::test]
+async fn type_reports_key_type() {
+    let db = Db::new();
+
+    assert_eq!(process(&db, &["TYPE", "missing"]).await, "+none\r\n");
+
+    process(&db, &["SET", "string", "value"]).await;
+    assert_eq!(process(&db, &["TYPE", "string"]).await, "+string\r\n");
+
+    process(&db, &["RPUSH", "list", "a"]).await;
+    assert_eq!(process(&db, &["TYPE", "list"]).await, "+list\r\n");
+
+    process(&db, &["XADD", "stream", "1-0", "f", "v"]).await;
+    assert_eq!(process(&db, &["TYPE", "stream"]).await, "+stream\r\n");
+
+    assert_eq!(
+        process(&db, &["TYPE"]).await,
+        "-ERR TYPE requires exactly one key\r\n"
+    );
+}
+
+#[tokio::test]
+async fn xadd_creates_and_extends_streams() {
+    let db = Db::new();
+
+    assert_eq!(
+        process(&db, &["XADD", "stream", "1-0", "name", "alice"]).await,
+        "$3\r\n1-0\r\n"
+    );
+    assert_eq!(
+        process(&db, &["XADD", "stream", "2-0", "name", "bob", "age", "30"]).await,
+        "$3\r\n2-0\r\n"
+    );
+    assert_eq!(process(&db, &["TYPE", "stream"]).await, "+stream\r\n");
+}
+
+#[tokio::test]
+async fn xadd_generates_sequence_ids() {
+    let db = Db::new();
+
+    assert_eq!(
+        process(&db, &["XADD", "stream", "1-*", "f", "v"]).await,
+        "$3\r\n1-0\r\n"
+    );
+    assert_eq!(
+        process(&db, &["XADD", "stream", "1-*", "f", "v2"]).await,
+        "$3\r\n1-1\r\n"
+    );
+}
+
+#[tokio::test]
+async fn xadd_rejects_invalid_ids_arguments_and_wrongtype() {
+    let db = Db::new();
+
+    assert_eq!(
+        process(&db, &["XADD", "stream", "0-0", "f", "v"]).await,
+        "-ERR The ID specified in XADD must be greater than 0-0\r\n"
+    );
+    assert_eq!(
+        process(&db, &["XADD", "stream", "1-0", "f", "v"]).await,
+        "$3\r\n1-0\r\n"
+    );
+    assert_eq!(
+        process(&db, &["XADD", "stream", "1-0", "f", "v"]).await,
+        "-ERR The ID specified in XADD is equal or smaller than the target stream top item\r\n"
+    );
+    assert_eq!(
+        process(&db, &["XADD", "stream", "2-0", "f"]).await,
+        "-ERR XADD requires a key, ID and field-value pairs\r\n"
+    );
+
+    process(&db, &["SET", "key", "value"]).await;
+    assert_eq!(
+        process(&db, &["XADD", "key", "1-0", "f", "v"]).await,
+        WRONGTYPE
+    );
+}
+
+#[tokio::test]
+async fn xrange_returns_entries_in_range() {
+    let db = Db::new();
+    process(&db, &["XADD", "stream", "1-0", "name", "alice"]).await;
+    process(&db, &["XADD", "stream", "2-0", "name", "bob", "age", "30"]).await;
+
+    assert_eq!(
+        process(&db, &["XRANGE", "stream", "-", "+"]).await,
+        "*2\r\n*2\r\n$3\r\n1-0\r\n*2\r\n$4\r\nname\r\n$5\r\nalice\r\n*2\r\n$3\r\n2-0\r\n*4\r\n$4\r\nname\r\n$3\r\nbob\r\n$3\r\nage\r\n$2\r\n30\r\n"
+    );
+    assert_eq!(
+        process(&db, &["XRANGE", "stream", "2-0", "+"]).await,
+        "*1\r\n*2\r\n$3\r\n2-0\r\n*4\r\n$4\r\nname\r\n$3\r\nbob\r\n$3\r\nage\r\n$2\r\n30\r\n"
+    );
+    assert_eq!(
+        process(&db, &["XRANGE", "stream", "-", "1-0"]).await,
+        "*1\r\n*2\r\n$3\r\n1-0\r\n*2\r\n$4\r\nname\r\n$5\r\nalice\r\n"
+    );
+}
+
+#[tokio::test]
+async fn xrange_handles_missing_invalid_and_wrongtype_keys() {
+    let db = Db::new();
+
+    assert_eq!(
+        process(&db, &["XRANGE", "missing", "-", "+"]).await,
+        "*0\r\n"
+    );
+    assert_eq!(
+        process(&db, &["XRANGE", "missing", "-"]).await,
+        "-ERR Err wrong number of arguments for 'xrange' command\r\n"
+    );
+    assert_eq!(
+        process(&db, &["XRANGE", "missing", "bad", "+"]).await,
+        "-ERR Invalid stream ID\r\n"
+    );
+
+    process(&db, &["SET", "key", "value"]).await;
+    assert_eq!(process(&db, &["XRANGE", "key", "-", "+"]).await, WRONGTYPE);
+}
+
+#[tokio::test]
+async fn xread_returns_entries_after_id() {
+    let db = Db::new();
+    process(&db, &["XADD", "stream", "1-0", "f", "v"]).await;
+    process(&db, &["XADD", "stream", "2-0", "f", "w"]).await;
+
+    assert_eq!(
+        process(&db, &["XREAD", "STREAMS", "stream", "0-0"]).await,
+        "*1\r\n*2\r\n$6\r\nstream\r\n*2\r\n*2\r\n$3\r\n1-0\r\n*2\r\n$1\r\nf\r\n$1\r\nv\r\n*2\r\n$3\r\n2-0\r\n*2\r\n$1\r\nf\r\n$1\r\nw\r\n"
+    );
+    assert_eq!(
+        process(&db, &["XREAD", "STREAMS", "stream", "1-0"]).await,
+        "*1\r\n*2\r\n$6\r\nstream\r\n*1\r\n*2\r\n$3\r\n2-0\r\n*2\r\n$1\r\nf\r\n$1\r\nw\r\n"
+    );
+    assert_eq!(
+        process(&db, &["XREAD", "STREAMS", "missing", "0-0"]).await,
+        "*1\r\n*2\r\n$7\r\nmissing\r\n*0\r\n"
+    );
+}
+
+#[tokio::test]
+async fn xread_reads_multiple_streams() {
+    let db = Db::new();
+    process(&db, &["XADD", "one", "1-0", "f", "a"]).await;
+    process(&db, &["XADD", "two", "1-0", "f", "b"]).await;
+
+    assert_eq!(
+        process(&db, &["XREAD", "STREAMS", "one", "two", "0-0", "0-0"]).await,
+        "*2\r\n*2\r\n$3\r\none\r\n*1\r\n*2\r\n$3\r\n1-0\r\n*2\r\n$1\r\nf\r\n$1\r\na\r\n*2\r\n$3\r\ntwo\r\n*1\r\n*2\r\n$3\r\n1-0\r\n*2\r\n$1\r\nf\r\n$1\r\nb\r\n"
+    );
+}
+
+#[tokio::test]
+async fn xread_block_returns_null_array_on_timeout() {
+    let db = Db::new();
+    assert_eq!(
+        process(&db, &["XREAD", "BLOCK", "10", "STREAMS", "missing", "0-0"]).await,
+        "*-1\r\n"
+    );
+}
+
+#[tokio::test]
+async fn xread_block_starts_from_dollar_and_receives_new_entries() {
+    let db = Db::new();
+    process(&db, &["XADD", "stream", "1-0", "k", "v"]).await;
+
+    let (read, write) = tokio::join!(
+        process(&db, &["XREAD", "BLOCK", "1000", "STREAMS", "stream", "$"]),
+        async {
+            tokio::time::sleep(Duration::from_millis(20)).await;
+            process(&db, &["XADD", "stream", "2-0", "k", "v2"]).await
+        }
+    );
+
+    assert_eq!(write, "$3\r\n2-0\r\n");
+    assert_eq!(
+        read,
+        "*1\r\n*2\r\n$6\r\nstream\r\n*1\r\n*2\r\n$3\r\n2-0\r\n*2\r\n$1\r\nk\r\n$2\r\nv2\r\n"
+    );
+}
+
+#[tokio::test]
+async fn xread_rejects_invalid_arguments_and_wrongtype() {
+    let db = Db::new();
+
+    assert_eq!(
+        process(&db, &["XREAD", "STREAMS", "stream"]).await,
+        "-ERR XREAD requires STREAMS, a key and an ID\r\n"
+    );
+    assert_eq!(
+        process(&db, &["XREAD", "BLOCK", "bad", "STREAMS", "stream", "0-0"]).await,
+        "-ERR Invalid BLOCK timeout\r\n"
+    );
+    assert_eq!(
+        process(&db, &["XREAD", "BLOCK", "10", "KEYS", "stream", "0-0"]).await,
+        "-ERR XREAD requires the STREAMS keyword\r\n"
+    );
+    assert_eq!(
+        process(&db, &["XREAD", "STREAMS", "one", "two", "0-0"]).await,
+        "-ERR XREAD requires an equal number of keys and IDs\r\n"
+    );
+
+    process(&db, &["SET", "key", "value"]).await;
+    assert_eq!(
+        process(&db, &["XREAD", "STREAMS", "key", "0-0"]).await,
+        WRONGTYPE
+    );
+}
+
+#[tokio::test]
+async fn incr_increments_existing_and_missing_keys() {
+    let db = Db::new();
+
+    assert_eq!(process(&db, &["INCR", "missing"]).await, ":1\r\n");
+    assert_eq!(process(&db, &["GET", "missing"]).await, "$1\r\n1\r\n");
+
+    process(&db, &["SET", "foo", "41"]).await;
+    assert_eq!(process(&db, &["INCR", "foo"]).await, ":42\r\n");
+    assert_eq!(process(&db, &["INCR", "foo"]).await, ":43\r\n");
+
+    process(&db, &["SET", "negative", "-1"]).await;
+    assert_eq!(process(&db, &["INCR", "negative"]).await, ":0\r\n");
+}
+
+#[tokio::test]
+async fn incr_rejects_invalid_values_arguments_and_wrongtype() {
+    let db = Db::new();
+
+    assert_eq!(
+        process(&db, &["INCR"]).await,
+        "-ERR INCR requires a key\r\n"
+    );
+
+    process(&db, &["SET", "text", "abc"]).await;
+    assert_eq!(
+        process(&db, &["INCR", "text"]).await,
+        "-ERR value is not an integer or out of range\r\n"
+    );
+
+    process(&db, &["SET", "max", "9223372036854775807"]).await;
+    assert_eq!(
+        process(&db, &["INCR", "max"]).await,
+        "-ERR value is not an integer or out of range\r\n"
+    );
+
+    process(&db, &["RPUSH", "list", "a"]).await;
+    assert_eq!(process(&db, &["INCR", "list"]).await, WRONGTYPE);
+}
+
+#[tokio::test]
+async fn multi_queues_and_exec_executes_in_order() {
+    let db = Db::new();
+    let mut transaction = TransactionState::default();
+
+    assert_eq!(
+        process_with_state(&db, &mut transaction, &["MULTI"]).await,
+        "+OK\r\n"
+    );
+    assert_eq!(
+        process_with_state(&db, &mut transaction, &["SET", "foo", "41"]).await,
+        "+QUEUED\r\n"
+    );
+    assert_eq!(
+        process_with_state(&db, &mut transaction, &["INCR", "foo"]).await,
+        "+QUEUED\r\n"
+    );
+    assert_eq!(
+        process_with_state(&db, &mut transaction, &["GET", "foo"]).await,
+        "+QUEUED\r\n"
+    );
+
+    assert_eq!(process(&db, &["GET", "foo"]).await, "$-1\r\n");
+
+    assert_eq!(
+        process_with_state(&db, &mut transaction, &["EXEC"]).await,
+        "*3\r\n+OK\r\n:42\r\n$2\r\n42\r\n"
+    );
+    assert_eq!(process(&db, &["GET", "foo"]).await, "$2\r\n42\r\n");
+}
+
+#[tokio::test]
+async fn exec_without_multi_and_empty_transactions() {
+    let db = Db::new();
+    let mut transaction = TransactionState::default();
+
+    assert_eq!(
+        process_with_state(&db, &mut transaction, &["EXEC"]).await,
+        "-ERR EXEC without MULTI\r\n"
+    );
+    assert_eq!(
+        process_with_state(&db, &mut transaction, &["MULTI"]).await,
+        "+OK\r\n"
+    );
+    assert_eq!(
+        process_with_state(&db, &mut transaction, &["EXEC"]).await,
+        "*0\r\n"
+    );
+    assert_eq!(
+        process_with_state(&db, &mut transaction, &["EXEC"]).await,
+        "-ERR EXEC without MULTI\r\n"
+    );
+}
+
+#[tokio::test]
+async fn multi_control_errors_do_not_break_transaction() {
+    let db = Db::new();
+    let mut transaction = TransactionState::default();
+
+    assert_eq!(
+        process_with_state(&db, &mut transaction, &["MULTI"]).await,
+        "+OK\r\n"
+    );
+    assert_eq!(
+        process_with_state(&db, &mut transaction, &["MULTI"]).await,
+        "-ERR MULTI calls can not be nested\r\n"
+    );
+    assert_eq!(
+        process_with_state(&db, &mut transaction, &["WATCH", "foo"]).await,
+        "-ERR WATCH inside MULTI is not allowed\r\n"
+    );
+    assert_eq!(
+        process_with_state(&db, &mut transaction, &["SET", "foo", "1"]).await,
+        "+QUEUED\r\n"
+    );
+    assert_eq!(
+        process_with_state(&db, &mut transaction, &["EXEC"]).await,
+        "*1\r\n+OK\r\n"
+    );
+    assert_eq!(process(&db, &["GET", "foo"]).await, "$1\r\n1\r\n");
+}
+
+#[tokio::test]
+async fn discard_clears_queued_commands_and_ends_transaction() {
+    let db = Db::new();
+    let mut transaction = TransactionState::default();
+
+    assert_eq!(
+        process_with_state(&db, &mut transaction, &["DISCARD"]).await,
+        "-ERR DISCARD without MULTI\r\n"
+    );
+    assert_eq!(
+        process_with_state(&db, &mut transaction, &["MULTI"]).await,
+        "+OK\r\n"
+    );
+    assert_eq!(
+        process_with_state(&db, &mut transaction, &["SET", "foo", "41"]).await,
+        "+QUEUED\r\n"
+    );
+    assert_eq!(
+        process_with_state(&db, &mut transaction, &["INCR", "foo"]).await,
+        "+QUEUED\r\n"
+    );
+    assert_eq!(
+        process_with_state(&db, &mut transaction, &["DISCARD"]).await,
+        "+OK\r\n"
+    );
+    assert_eq!(
+        process_with_state(&db, &mut transaction, &["DISCARD"]).await,
+        "-ERR DISCARD without MULTI\r\n"
+    );
+    assert_eq!(process(&db, &["GET", "foo"]).await, "$-1\r\n");
+
+    assert_eq!(
+        process_with_state(&db, &mut transaction, &["MULTI"]).await,
+        "+OK\r\n"
+    );
+    assert_eq!(
+        process_with_state(&db, &mut transaction, &["EXEC"]).await,
+        "*0\r\n"
+    );
+}
+
+#[tokio::test]
+async fn watch_aborts_exec_when_watched_key_is_modified() {
+    let db = Db::new();
+    let mut client_a = TransactionState::default();
+    let mut client_b = TransactionState::default();
+
+    process(&db, &["SET", "foo", "100"]).await;
+    process(&db, &["SET", "bar", "200"]).await;
+
+    assert_eq!(
+        process_with_state(&db, &mut client_a, &["WATCH", "foo"]).await,
+        "+OK\r\n"
+    );
+    assert_eq!(
+        process_with_state(&db, &mut client_b, &["SET", "foo", "200"]).await,
+        "+OK\r\n"
+    );
+    assert_eq!(
+        process_with_state(&db, &mut client_a, &["MULTI"]).await,
+        "+OK\r\n"
+    );
+    assert_eq!(
+        process_with_state(&db, &mut client_a, &["SET", "bar", "300"]).await,
+        "+QUEUED\r\n"
+    );
+    assert_eq!(
+        process_with_state(&db, &mut client_a, &["EXEC"]).await,
+        "*-1\r\n"
+    );
+    assert_eq!(process(&db, &["GET", "bar"]).await, "$3\r\n200\r\n");
+
+    assert_eq!(
+        process_with_state(&db, &mut client_a, &["MULTI"]).await,
+        "+OK\r\n"
+    );
+    assert_eq!(
+        process_with_state(&db, &mut client_a, &["SET", "bar", "300"]).await,
+        "+QUEUED\r\n"
+    );
+    assert_eq!(
+        process_with_state(&db, &mut client_a, &["EXEC"]).await,
+        "*1\r\n+OK\r\n"
+    );
+    assert_eq!(process(&db, &["GET", "bar"]).await, "$3\r\n300\r\n");
+}
+
+#[tokio::test]
+async fn watch_allows_exec_when_other_keys_change() {
+    let db = Db::new();
+    let mut client_a = TransactionState::default();
+    let mut client_b = TransactionState::default();
+
+    process(&db, &["SET", "baz", "100"]).await;
+    process(&db, &["SET", "caz", "200"]).await;
+
+    process_with_state(&db, &mut client_a, &["WATCH", "baz"]).await;
+    process_with_state(&db, &mut client_b, &["SET", "caz", "300"]).await;
+    process_with_state(&db, &mut client_a, &["MULTI"]).await;
+    assert_eq!(
+        process_with_state(&db, &mut client_a, &["SET", "caz", "400"]).await,
+        "+QUEUED\r\n"
+    );
+    assert_eq!(
+        process_with_state(&db, &mut client_a, &["EXEC"]).await,
+        "*1\r\n+OK\r\n"
+    );
+    assert_eq!(process(&db, &["GET", "caz"]).await, "$3\r\n400\r\n");
+}
+
+#[tokio::test]
+async fn watch_aborts_even_when_value_is_restored() {
+    let db = Db::new();
+    let mut client_a = TransactionState::default();
+    let mut client_b = TransactionState::default();
+
+    process(&db, &["SET", "foo", "100"]).await;
+
+    process_with_state(&db, &mut client_a, &["WATCH", "foo"]).await;
+    process_with_state(&db, &mut client_b, &["SET", "foo", "200"]).await;
+    process_with_state(&db, &mut client_b, &["SET", "foo", "100"]).await;
+    process_with_state(&db, &mut client_a, &["MULTI"]).await;
+    process_with_state(&db, &mut client_a, &["SET", "bar", "1"]).await;
+
+    assert_eq!(
+        process_with_state(&db, &mut client_a, &["EXEC"]).await,
+        "*-1\r\n"
+    );
+    assert_eq!(process(&db, &["GET", "bar"]).await, "$-1\r\n");
+}
+
+#[tokio::test]
+async fn watch_multiple_keys_aborts_if_any_is_modified() {
+    let db = Db::new();
+    let mut client_a = TransactionState::default();
+    let mut client_b = TransactionState::default();
+
+    process(&db, &["SET", "foo", "100"]).await;
+    process(&db, &["SET", "bar", "200"]).await;
+
+    assert_eq!(
+        process_with_state(&db, &mut client_a, &["WATCH", "foo", "bar"]).await,
+        "+OK\r\n"
+    );
+    process_with_state(&db, &mut client_b, &["SET", "bar", "201"]).await;
+    process_with_state(&db, &mut client_a, &["MULTI"]).await;
+    process_with_state(&db, &mut client_a, &["SET", "foo", "101"]).await;
+
+    assert_eq!(
+        process_with_state(&db, &mut client_a, &["EXEC"]).await,
+        "*-1\r\n"
+    );
+    assert_eq!(process(&db, &["GET", "foo"]).await, "$3\r\n100\r\n");
+}
+
+#[tokio::test]
+async fn watch_state_is_cleared_after_successful_exec() {
+    let db = Db::new();
+    let mut client_a = TransactionState::default();
+    let mut client_b = TransactionState::default();
+
+    process(&db, &["SET", "foo", "100"]).await;
+    process_with_state(&db, &mut client_a, &["WATCH", "foo"]).await;
+    process_with_state(&db, &mut client_a, &["MULTI"]).await;
+    process_with_state(&db, &mut client_a, &["SET", "bar", "1"]).await;
+    assert_eq!(
+        process_with_state(&db, &mut client_a, &["EXEC"]).await,
+        "*1\r\n+OK\r\n"
+    );
+
+    process_with_state(&db, &mut client_b, &["SET", "foo", "200"]).await;
+    process_with_state(&db, &mut client_a, &["MULTI"]).await;
+    process_with_state(&db, &mut client_a, &["SET", "bar", "2"]).await;
+    assert_eq!(
+        process_with_state(&db, &mut client_a, &["EXEC"]).await,
+        "*1\r\n+OK\r\n"
+    );
+    assert_eq!(process(&db, &["GET", "bar"]).await, "$1\r\n2\r\n");
+}
+
+#[tokio::test]
+async fn unwatch_clears_watched_keys() {
+    let db = Db::new();
+    let mut client_a = TransactionState::default();
+    let mut client_b = TransactionState::default();
+
+    process(&db, &["SET", "foo", "100"]).await;
+    process(&db, &["SET", "bar", "200"]).await;
+
+    assert_eq!(
+        process_with_state(&db, &mut client_a, &["WATCH", "foo", "bar"]).await,
+        "+OK\r\n"
+    );
+    process_with_state(&db, &mut client_b, &["SET", "foo", "200"]).await;
+    assert_eq!(
+        process_with_state(&db, &mut client_a, &["UNWATCH"]).await,
+        "+OK\r\n"
+    );
+    process_with_state(&db, &mut client_a, &["MULTI"]).await;
+    process_with_state(&db, &mut client_a, &["SET", "foo", "400"]).await;
+    assert_eq!(
+        process_with_state(&db, &mut client_a, &["EXEC"]).await,
+        "*1\r\n+OK\r\n"
+    );
+    assert_eq!(process(&db, &["GET", "foo"]).await, "$3\r\n400\r\n");
+
+    assert_eq!(
+        process_with_state(&db, &mut client_a, &["UNWATCH"]).await,
+        "+OK\r\n"
+    );
 }

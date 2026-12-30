@@ -7,15 +7,17 @@
   - `src/server.rs` — listener and connection spawning
   - `src/connection.rs` — per-connection read/write loop
   - `src/resp.rs` — RESP request parsing and response encoding
-  - `src/db.rs` — storage types, list/stream operations, blocking notifications, and lazy expiry
-  - `src/command.rs` — command parsing and dispatch
+  - `src/db.rs` — storage types, list/stream operations, key version tracking, blocking notifications, and lazy expiry
+  - `src/command.rs` — command parsing, transactions, and dispatch
 - RESP parser handles arrays (`*<n>`) and bulk strings (`$<len>`) with length validation
 - Supports string, list, and stream values; type mismatches return a `WRONGTYPE` error
+- Transactions are connection-scoped and support optimistic locking with `WATCH`/`UNWATCH` and key modification tracking
 - Supported commands:
   - `PING` → `+PONG`
   - `ECHO <message>` → bulk string reply
   - `SET <key> <value> [PX <milliseconds>]` → `+OK` (optional TTL)
   - `GET <key>` → bulk string or `$-1`
+  - `INCR <key>` → increments an existing numeric string value, or creates the key with value `1`; returns the new integer
   - `RPUSH <key> <value> [<value> ...]` → integer new length
   - `LPUSH <key> <value> [<value> ...]` → integer new length
   - `LRANGE <key> <start> <stop>` → array of values (supports negative indices)
@@ -26,7 +28,12 @@
   - `XADD <key> <id> <field> <value> [...]` → appends a stream entry and returns its ID; supports `*` and `<milliseconds>-*` auto-generated IDs, requires IDs greater than `0-0` and strictly increasing
   - `XRANGE <key> <start> <end>` → returns stream entries in the range as `[id, [field, value, ...]]` arrays; supports `-`, `+`, `<milliseconds>`, and `<milliseconds>-<sequence>` bounds
   - `XREAD [BLOCK <milliseconds>] STREAMS <key> ... <id> ...` → returns entries with IDs greater than the given IDs as `[key, [[id, [field, value, ...]], ...]]`; supports multiple streams. With `BLOCK`, returns immediately if matching entries exist, otherwise waits for new entries and returns a null array (`*-1`) on timeout; `BLOCK 0` waits indefinitely. With blocking reads, `$` resolves to the stream's latest ID at command start and returns only entries added afterward
+  - `MULTI` → starts a transaction and returns `+OK`; subsequent commands are queued with `+QUEUED` instead of executing
+  - `EXEC` → executes queued commands in order and returns an array of their replies; returns `*0` for an empty transaction, `*-1` when a watched key was modified, and an error without `MULTI`
+  - `DISCARD` → aborts the current transaction, discarding queued commands and watched keys, and returns `+OK`; returns an error without `MULTI`
+  - `WATCH <key> [<key> ...]` → watches keys for modification by other clients and returns `+OK`; not allowed inside `MULTI`
+  - `UNWATCH` → clears all watched keys for the connection and returns `+OK`
 - List waiters are notified when `RPUSH` or `LPUSH` adds values; stream waiters are notified when `XADD` appends an entry
 - Expiry support: `PX` sets a TTL; expired keys are removed lazily on access
 - Error replies (`-ERR ...`) for unknown commands, invalid RESP, bad arguments, and unsupported options
-- Unit tests for commands and RESP parsing/encoding: `cargo test`
+- Unit tests for commands, transactions/optimistic locking, streams, and RESP parsing/encoding: `cargo test`
