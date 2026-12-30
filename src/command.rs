@@ -303,6 +303,11 @@ pub async fn process_request(data: &[u8], db: &Db, transactions: &mut Transactio
                 transactions.queue.clear();
                 return resp::simple_string("OK");
             }
+
+            Ok(Command::Watch(_)) => {
+                transactions.in_multi = false;
+                return resp::error("WATCH inside MULTI is not allowed");
+            }
             Ok(_) => {
                 transactions.queue.push(data.to_vec());
                 return resp::simple_string("QUEUED");
