@@ -66,7 +66,7 @@ pub fn null_bulk() -> Vec<u8> {
     b"$-1\r\n".to_vec()
 }
 
-pub fn integer(value: usize) -> Vec<u8> {
+pub fn integer<T: std::fmt::Display>(value: T) -> Vec<u8> {
     format!(":{}\r\n", value).into_bytes()
 }
 

@@ -28,6 +28,8 @@ pub enum DbError {
     WrongType,
     InvalidStreamId,
     StreamIdNotGreater,
+    KeyNotFound,
+    InvalidInteger,
 }
 
 pub enum LPopResult {
@@ -38,7 +40,7 @@ pub enum LPopResult {
 pub struct Db {
     data: Mutex<HashMap<String, StoredValue>>,
     notifications: Mutex<HashMap<String, Arc<Notify>>>,
-    stream_notifications: Notify
+    stream_notifications: Notify,
 }
 
 fn current_timestamp_ms() -> Result<u64, DbError> {
@@ -95,7 +97,7 @@ impl Db {
         Self {
             data: Mutex::new(HashMap::new()),
             notifications: Mutex::new(HashMap::new()),
-            stream_notifications: Notify::new()
+            stream_notifications: Notify::new(),
         }
     }
 
@@ -386,12 +388,12 @@ impl Db {
             None => None,
         }
     }
-        
+
     pub async fn xadd(
-        &self, 
-        key: String, 
-        id: String, 
-        fields: Vec<(String, String)>
+        &self,
+        key: String,
+        id: String,
+        fields: Vec<(String, String)>,
     ) -> Result<String, DbError> {
         let id = {
             let mut db = self.data.lock().await;
@@ -400,10 +402,13 @@ impl Db {
 
             let last_id = match db.get(&key) {
                 Some(stored) => match &stored.data {
-                    RedisValue::Stream(entries) => entries.last().map(|entry| parse_stream_id(&entry.id)).transpose()?,
-                    _ => return Err(DbError::WrongType)
+                    RedisValue::Stream(entries) => entries
+                        .last()
+                        .map(|entry| parse_stream_id(&entry.id))
+                        .transpose()?,
+                    _ => return Err(DbError::WrongType),
                 },
-                None => None
+                None => None,
             };
 
             let id = if id == "*" {
@@ -411,26 +416,28 @@ impl Db {
 
                 let (milliseconds, sequence) = match last_id {
                     Some((last_ms, last_seq)) if now <= last_ms => (
-                    last_ms, 
-                        last_seq.checked_add(1).ok_or(DbError::InvalidStreamId)?
-                ),
-                    _ => (now, 0)
+                        last_ms,
+                        last_seq.checked_add(1).ok_or(DbError::InvalidStreamId)?,
+                    ),
+                    _ => (now, 0),
                 };
                 format!("{}-{}", milliseconds, sequence)
             } else if let Some(milliseconds) = id.strip_suffix("-*") {
-                let milliseconds = milliseconds.parse::<u64>().map_err(|_| DbError::InvalidStreamId)?;
+                let milliseconds = milliseconds
+                    .parse::<u64>()
+                    .map_err(|_| DbError::InvalidStreamId)?;
 
                 let sequence = match last_id {
                     Some((last_ms, last_seq)) if last_ms == milliseconds => {
-                last_seq.checked_add(1).ok_or(DbError::InvalidStreamId)?
-            }
+                        last_seq.checked_add(1).ok_or(DbError::InvalidStreamId)?
+                    }
 
-            _ if milliseconds == 0 => 1,
-            _ => 0
-        };
+                    _ if milliseconds == 0 => 1,
+                    _ => 0,
+                };
 
                 format!("{}-{}", milliseconds, sequence)
-            }else {
+            } else {
                 id
             };
 
@@ -448,21 +455,24 @@ impl Db {
 
             let entry = Streamentry {
                 id: id.clone(),
-                fields
+                fields,
             };
 
             match db.get_mut(&key) {
-            Some(stored) => match &mut stored.data {
+                Some(stored) => match &mut stored.data {
                     RedisValue::Stream(entries) => {
                         entries.push(entry);
                     }
-                    _ => return Err(DbError::WrongType)
+                    _ => return Err(DbError::WrongType),
                 },
 
                 None => {
                     db.insert(
                         key,
-                        StoredValue { data: RedisValue::Stream(vec![entry]), expires_at: None },
+                        StoredValue {
+                            data: RedisValue::Stream(vec![entry]),
+                            expires_at: None,
+                        },
                     );
                 }
             }
@@ -521,29 +531,34 @@ impl Db {
 
         let stored = match db.get(key) {
             Some(stored) => stored,
-            None => return Ok(Vec::new())
+            None => return Ok(Vec::new()),
         };
 
         let entries = match &stored.data {
             RedisValue::Stream(entries) => entries,
-            _ => return Err(DbError::WrongType)
+            _ => return Err(DbError::WrongType),
         };
 
-        let result = entries.iter().filter(|entry| {
-            let entry_id = parse_stream_id(&entry.id).expect("Stream entries should always have valid IDs");
+        let result = entries
+            .iter()
+            .filter(|entry| {
+                let entry_id = parse_stream_id(&entry.id)
+                    .expect("Stream entries should always have valid IDs");
 
-            entry_id > start_id
-        }).cloned().collect();
+                entry_id > start_id
+            })
+            .cloned()
+            .collect();
 
         Ok(result)
     }
 
     pub async fn xread_blocking(
-        &self, 
+        &self,
         streams: &[(String, String)],
-        timeout_ms: u64
+        timeout_ms: u64,
     ) -> Result<Option<Vec<(String, Vec<Streamentry>)>>, DbError> {
- let mut resolved_streams = Vec::with_capacity(streams.len());
+        let mut resolved_streams = Vec::with_capacity(streams.len());
 
         for (key, start) in streams {
             let resolved_start = self.resolve_xread_id(key, start).await?;
@@ -563,27 +578,24 @@ impl Db {
                         results.push((key.clone(), entries));
                     }
                 }
-                    if !results.is_empty() {
-                        return Ok(Some(results));
-                    }
+                if !results.is_empty() {
+                    return Ok(Some(results));
+                }
 
-                    notified.await;
-                
+                notified.await;
             }
-
-            
         };
         if timeout_ms == 0 {
-                wait_for_entries.await
-            } else {
-                match tokio::time::timeout(Duration::from_millis(timeout_ms), wait_for_entries).await {
-                    Ok(result) => result,
-                    Err(_) => Ok(None)
-                }
+            wait_for_entries.await
+        } else {
+            match tokio::time::timeout(Duration::from_millis(timeout_ms), wait_for_entries).await {
+                Ok(result) => result,
+                Err(_) => Ok(None),
             }
+        }
     }
 
- async fn resolve_xread_id(&self, key: &str, id: &str) -> Result<String, DbError> {
+    async fn resolve_xread_id(&self, key: &str, id: &str) -> Result<String, DbError> {
         if id != "$" {
             return Ok(id.to_string());
         }
@@ -601,6 +613,29 @@ impl Db {
                 _ => Err(DbError::WrongType),
             },
             None => Ok("0-0".to_string()),
+        }
+    }
+
+    pub async fn incr(&self, key: &str) -> Result<i64, DbError> {
+        let mut db = self.data.lock().await;
+
+        Self::remove_if_expired(&mut db, key);
+
+        match db.get_mut(key) {
+            Some(entry) => match &mut entry.data {
+                RedisValue::String(value) => {
+                    let current = value.parse::<i64>().map_err(|_| DbError::InvalidInteger)?;
+                    let next = current.checked_add(1).ok_or(DbError::InvalidInteger)?;
+
+                    *value = next.to_string();
+
+                    Ok(next)
+                }
+
+                RedisValue::List(_) => Err(DbError::WrongType),
+                RedisValue::Stream(_) => Err(DbError::WrongType),
+            },
+            None => Err(DbError::KeyNotFound),
         }
     }
 }

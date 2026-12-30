@@ -17,7 +17,8 @@ enum Command {
     Type(String),
     Xadd(String, String, Vec<(String, String)>),
     Xrange(String, String, String),
-    Xread(Vec<(String, String)>, Option<u64>)
+    Xread(Vec<(String, String)>, Option<u64>),
+    Incr(String),
 }
 
 fn parse_command(data: &[u8]) -> Result<Command, String> {
@@ -161,7 +162,9 @@ fn parse_command(data: &[u8]) -> Result<Command, String> {
         }
 
         Some("XREAD") => {
-            let has_block = args.get(1).is_some_and(|arg| arg.eq_ignore_ascii_case("BLOCK"));
+            let has_block = args
+                .get(1)
+                .is_some_and(|arg| arg.eq_ignore_ascii_case("BLOCK"));
 
             let min_args = if has_block { 6 } else { 4 };
 
@@ -170,11 +173,13 @@ fn parse_command(data: &[u8]) -> Result<Command, String> {
             }
 
             let (block, streams_index) = if has_block {
-                let timeout = args[2].parse::<u64>().map_err(|_| "Invalid BLOCK timeout")?;
+                let timeout = args[2]
+                    .parse::<u64>()
+                    .map_err(|_| "Invalid BLOCK timeout")?;
 
                 (Some(timeout), 3)
             } else {
-(None, 1)
+                (None, 1)
             };
 
             if !args[streams_index].eq_ignore_ascii_case("STREAMS") {
@@ -192,9 +197,20 @@ fn parse_command(data: &[u8]) -> Result<Command, String> {
             let keys = &remaining[..count];
             let ids = &remaining[count..];
 
-            let streams = keys.iter().zip(ids.iter()).map(|(key, id)| (key.clone(), id.clone())).collect();
+            let streams = keys
+                .iter()
+                .zip(ids.iter())
+                .map(|(key, id)| (key.clone(), id.clone()))
+                .collect();
 
             Ok(Command::Xread(streams, block))
+        }
+
+        Some("INCR") => {
+            if args.len() != 2 {
+                return Err("INCR requires a key".into());
+            }
+            Ok(Command::Incr(args[1].clone()))
         }
 
         Some(cmd) => Err(format!("Unknow command: {}", cmd)),
@@ -213,8 +229,7 @@ fn encode_stream_entries(entries: Vec<Streamentry>) -> Vec<Vec<u8>> {
             .flat_map(|(field, value)| vec![field, value])
             .collect();
 
-        let encoded_entry =
-            resp::array(&[resp::bulk_string(&entry.id), resp::bulk_array(&fields)]);
+        let encoded_entry = resp::array(&[resp::bulk_string(&entry.id), resp::bulk_array(&fields)]);
 
         encoded_entries.push(encoded_entry);
     }
@@ -302,6 +317,7 @@ pub async fn process_request(data: &[u8], db: &Db) -> Vec<u8> {
             Err(DbError::StreamIdNotGreater) => resp::error(
                 "The ID specified in XADD is equal or smaller than the target stream top item",
             ),
+            Err(_) => resp::error("XADD failed"),
         },
         Ok(Command::Xrange(key, start, end)) => match db.xrange(key, start, end).await {
             Ok(entries) => {
@@ -330,7 +346,7 @@ pub async fn process_request(data: &[u8], db: &Db) -> Vec<u8> {
             Err(_) => resp::error("XRANGE failed"),
         },
 
-Ok(Command::Xread(streams, block)) => {
+        Ok(Command::Xread(streams, block)) => {
             if let Some(timeout_ms) = block {
                 return match db.xread_blocking(&streams, timeout_ms).await {
                     Ok(Some(results)) => {
@@ -364,10 +380,8 @@ Ok(Command::Xread(streams, block)) => {
                     Ok(entries) => {
                         let encoded_entries = encode_stream_entries(entries);
 
-                        let encoded_stream = resp::array(&[
-                            resp::bulk_string(&key),
-                            resp::array(&encoded_entries),
-                        ]);
+                        let encoded_stream =
+                            resp::array(&[resp::bulk_string(&key), resp::array(&encoded_entries)]);
 
                         encoded_streams.push(encoded_stream);
                     }
@@ -379,8 +393,15 @@ Ok(Command::Xread(streams, block)) => {
 
             resp::array(&encoded_streams)
         }
+
+        Ok(Command::Incr(key)) => match db.incr(&key).await {
+            Ok(value) => resp::integer(value),
+            Err(DbError::WrongType) => resp::wrongtype(),
+            Err(DbError::InvalidInteger) => resp::error("value is not an integer or out of range"),
+
+            Err(DbError::KeyNotFound) => resp::error("no such key"),
+            Err(_) => resp::error("Incr Failed"),
+        },
         Err(e) => resp::error(&e),
     }
-
-    
 }
