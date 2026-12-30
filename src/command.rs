@@ -17,7 +17,7 @@ enum Command {
     Type(String),
     Xadd(String, String, Vec<(String, String)>),
     Xrange(String, String, String),
-    Xread(String, String)
+    Xread(Vec<(String, String)>)
 }
 
 fn parse_command(data: &[u8]) -> Result<Command, String> {
@@ -161,15 +161,27 @@ fn parse_command(data: &[u8]) -> Result<Command, String> {
         }
 
         Some("XREAD") => {
-            if args.len() != 4 {
+            if args.len() < 4 {
                 return Err("XREAD requires STREAMS, a key and an ID".into());
             }
 
             if !args[1].eq_ignore_ascii_case("STREAMS") {
                 return Err("XREAD requires the STREAMS keyword".into());
             }
+                
+            let remaining = &args[2..];
 
-            Ok(Command::Xread(args[2].clone(), args[3].clone()))
+            if remaining.len() % 2 != 0 {
+                return Err("XREAD requires an equal number of keys and IDs".into());
+            }
+
+            let count = remaining.len() / 2;
+
+            let keys = &remaining[..count];
+            let ids = &remaining[count..];
+
+            let streams = keys.iter().zip(ids.iter()).map(|(key, id)| (key.clone(), id.clone())).collect();
+            Ok(Command::Xread(streams))
         }
 
         Some(cmd) => Err(format!("Unknow command: {}", cmd)),
@@ -286,33 +298,44 @@ pub async fn process_request(data: &[u8], db: &Db) -> Vec<u8> {
             Err(_) => resp::error("XRANGE failed"),
         },
 
-        Ok(Command::Xread(key, start)) => match db.xread(&key, &start).await {
+        Ok(Command::Xread(streams)) => {
+    let mut encoded_streams: Vec<Vec<u8>> = Vec::new();
+
+    for (key, start) in streams {
+        match db.xread(&key, &start).await {
             Ok(entries) => {
-            let mut encoded_entries: Vec<Vec<u8>> = Vec::new();
+                let mut encoded_entries: Vec<Vec<u8>> = Vec::new();
 
-            for entry in entries {
-                let fields: Vec<String> = entry.fields.into_iter().flat_map(|(field, value)| vec![field, value]).collect();
+                for entry in entries {
+                    let fields: Vec<String> = entry
+                        .fields
+                        .into_iter()
+                        .flat_map(|(field, value)| vec![field, value])
+                        .collect();
 
-                let encoded_entry = resp::array(&[
-                    resp::bulk_string(&entry.id),
-                    resp::bulk_array(&fields)
+                    let encoded_entry = resp::array(&[
+                        resp::bulk_string(&entry.id),
+                        resp::bulk_array(&fields),
+                    ]);
+
+                    encoded_entries.push(encoded_entry);
+                }
+
+                let encoded_stream = resp::array(&[
+                    resp::bulk_string(&key),
+                    resp::array(&encoded_entries),
                 ]);
 
-                encoded_entries.push(encoded_entry);
+                encoded_streams.push(encoded_stream);
             }
 
-            let encoded_stream = resp::array(&[
-                resp::bulk_string(&key),
-                resp::array(&encoded_entries)
-            ]);
-
-            resp::array(&[encoded_stream])
+            Err(DbError::WrongType) => return resp::wrongtype(),
+            Err(_) => return resp::error("XREAD failed"),
         }
-
-        Err(DbError::WrongType) => resp::wrongtype(),
-        Err(_) => resp::error("XREAD failed")
     }
 
+    resp::array(&encoded_streams)
+}
         Err(e) => resp::error(&e),
     }
 
