@@ -19,6 +19,7 @@ enum Command {
     Xrange(String, String, String),
     Xread(Vec<(String, String)>, Option<u64>),
     Incr(String),
+    Multi,
 }
 
 fn parse_command(data: &[u8]) -> Result<Command, String> {
@@ -213,6 +214,14 @@ fn parse_command(data: &[u8]) -> Result<Command, String> {
             Ok(Command::Incr(args[1].clone()))
         }
 
+        Some("MULTI") => {
+            if args.len() != 1 {
+                return Err("MULTI takes no argument".into());
+            }
+
+            Ok(Command::Multi)
+        }
+
         Some(cmd) => Err(format!("Unknow command: {}", cmd)),
 
         None => Err("Empty command".into()),
@@ -402,6 +411,9 @@ pub async fn process_request(data: &[u8], db: &Db) -> Vec<u8> {
             Err(DbError::KeyNotFound) => resp::error("no such key"),
             Err(_) => resp::error("Incr Failed"),
         },
+
+        Ok(Command::Multi) => resp::simple_string("OK"),
+
         Err(e) => resp::error(&e),
     }
 }

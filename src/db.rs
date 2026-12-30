@@ -24,6 +24,7 @@ pub struct StoredValue {
 }
 
 #[derive(Debug)]
+#[allow(dead_code)]
 pub enum DbError {
     WrongType,
     InvalidStreamId,
