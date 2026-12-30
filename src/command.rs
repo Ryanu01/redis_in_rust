@@ -6,6 +6,7 @@ use crate::{
 #[derive(Default)]
 pub struct TransactionState {
     pub in_multi: bool,
+    pub queue: Vec<Vec<u8>>,
 }
 enum Command {
     Ping,
@@ -260,6 +261,24 @@ fn encode_stream_entries(entries: Vec<Streamentry>) -> Vec<Vec<u8>> {
 }
 
 pub async fn process_request(data: &[u8], db: &Db, transactions: &mut TransactionState) -> Vec<u8> {
+    if transactions.in_multi {
+        match parse_command(data) {
+            Ok(Command::Exec) => {
+                transactions.in_multi = false;
+                transactions.queue.clear();
+                return resp::array(&[]);
+            }
+
+            Ok(Command::Multi) => {
+                return resp::error("MULTI calls can not be nested");
+            }
+            Ok(_) => {
+                transactions.queue.push(data.to_vec());
+                return resp::simple_string("QUEUED");
+            }
+            Err(e) => return resp::error(&e),
+        }
+    }
     match parse_command(data) {
         Ok(Command::Ping) => resp::simple_string("PONG"),
 
