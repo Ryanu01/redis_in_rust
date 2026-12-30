@@ -31,6 +31,7 @@ enum Command {
     Exec,
     Discard,
     Watch(Vec<String>),
+    Unwatch,
 }
 
 fn parse_command(data: &[u8]) -> Result<Command, String> {
@@ -255,6 +256,14 @@ fn parse_command(data: &[u8]) -> Result<Command, String> {
             }
 
             Ok(Command::Watch(args[1..].to_vec()))
+        }
+
+        Some("UNWATCH") => {
+            if args.len() != 1 {
+                return Err("UNWATCH takes no arguments".into());
+            }
+
+            Ok(Command::Unwatch)
         }
 
         Some(cmd) => Err(format!("Unknow command: {}", cmd)),
@@ -518,6 +527,11 @@ pub async fn process_request(data: &[u8], db: &Db, transactions: &mut Transactio
                 transactions.watched.entry(key).or_insert(version);
             }
 
+            resp::simple_string("OK")
+        }
+
+        Ok(Command::Unwatch) => {
+            transactions.watched.clear();
             resp::simple_string("OK")
         }
 
