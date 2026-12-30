@@ -1,5 +1,5 @@
 use crate::{
-    db::{Db, DbError, LPopResult},
+    db::{Db, DbError, LPopResult, Streamentry},
     resp,
 };
 
@@ -17,7 +17,7 @@ enum Command {
     Type(String),
     Xadd(String, String, Vec<(String, String)>),
     Xrange(String, String, String),
-    Xread(Vec<(String, String)>)
+    Xread(Vec<(String, String)>, Option<u64>)
 }
 
 fn parse_command(data: &[u8]) -> Result<Command, String> {
@@ -161,15 +161,27 @@ fn parse_command(data: &[u8]) -> Result<Command, String> {
         }
 
         Some("XREAD") => {
-            if args.len() < 4 {
+            let has_block = args.get(1).is_some_and(|arg| arg.eq_ignore_ascii_case("BLOCK"));
+
+            let min_args = if has_block { 6 } else { 4 };
+
+            if args.len() < min_args {
                 return Err("XREAD requires STREAMS, a key and an ID".into());
             }
 
-            if !args[1].eq_ignore_ascii_case("STREAMS") {
+            let (block, streams_index) = if has_block {
+                let timeout = args[2].parse::<u64>().map_err(|_| "Invalid BLOCK timeout")?;
+
+                (Some(timeout), 3)
+            } else {
+(None, 1)
+            };
+
+            if !args[streams_index].eq_ignore_ascii_case("STREAMS") {
                 return Err("XREAD requires the STREAMS keyword".into());
             }
-                
-            let remaining = &args[2..];
+
+            let remaining = &args[streams_index + 1..];
 
             if remaining.len() % 2 != 0 {
                 return Err("XREAD requires an equal number of keys and IDs".into());
@@ -181,13 +193,33 @@ fn parse_command(data: &[u8]) -> Result<Command, String> {
             let ids = &remaining[count..];
 
             let streams = keys.iter().zip(ids.iter()).map(|(key, id)| (key.clone(), id.clone())).collect();
-            Ok(Command::Xread(streams))
+
+            Ok(Command::Xread(streams, block))
         }
 
         Some(cmd) => Err(format!("Unknow command: {}", cmd)),
 
         None => Err("Empty command".into()),
     }
+}
+
+fn encode_stream_entries(entries: Vec<Streamentry>) -> Vec<Vec<u8>> {
+    let mut encoded_entries = Vec::new();
+
+    for entry in entries {
+        let fields: Vec<String> = entry
+            .fields
+            .into_iter()
+            .flat_map(|(field, value)| vec![field, value])
+            .collect();
+
+        let encoded_entry =
+            resp::array(&[resp::bulk_string(&entry.id), resp::bulk_array(&fields)]);
+
+        encoded_entries.push(encoded_entry);
+    }
+
+    encoded_entries
 }
 
 pub async fn process_request(data: &[u8], db: &Db) -> Vec<u8> {
@@ -298,44 +330,55 @@ pub async fn process_request(data: &[u8], db: &Db) -> Vec<u8> {
             Err(_) => resp::error("XRANGE failed"),
         },
 
-        Ok(Command::Xread(streams)) => {
-    let mut encoded_streams: Vec<Vec<u8>> = Vec::new();
+Ok(Command::Xread(streams, block)) => {
+            if let Some(timeout_ms) = block {
+                return match db.xread_blocking(&streams, timeout_ms).await {
+                    Ok(Some(results)) => {
+                        let mut encoded_streams: Vec<Vec<u8>> = Vec::new();
 
-    for (key, start) in streams {
-        match db.xread(&key, &start).await {
-            Ok(entries) => {
-                let mut encoded_entries: Vec<Vec<u8>> = Vec::new();
+                        for (key, entries) in results {
+                            let encoded_entries = encode_stream_entries(entries);
 
-                for entry in entries {
-                    let fields: Vec<String> = entry
-                        .fields
-                        .into_iter()
-                        .flat_map(|(field, value)| vec![field, value])
-                        .collect();
+                            let encoded_stream = resp::array(&[
+                                resp::bulk_string(&key),
+                                resp::array(&encoded_entries),
+                            ]);
 
-                    let encoded_entry = resp::array(&[
-                        resp::bulk_string(&entry.id),
-                        resp::bulk_array(&fields),
-                    ]);
+                            encoded_streams.push(encoded_stream);
+                        }
 
-                    encoded_entries.push(encoded_entry);
-                }
+                        resp::array(&encoded_streams)
+                    }
 
-                let encoded_stream = resp::array(&[
-                    resp::bulk_string(&key),
-                    resp::array(&encoded_entries),
-                ]);
+                    Ok(None) => resp::null_array(),
 
-                encoded_streams.push(encoded_stream);
+                    Err(DbError::WrongType) => resp::wrongtype(),
+                    Err(_) => resp::error("XREAD failed"),
+                };
             }
 
-            Err(DbError::WrongType) => return resp::wrongtype(),
-            Err(_) => return resp::error("XREAD failed"),
-        }
-    }
+            let mut encoded_streams: Vec<Vec<u8>> = Vec::new();
 
-    resp::array(&encoded_streams)
-}
+            for (key, start) in streams {
+                match db.xread(&key, &start).await {
+                    Ok(entries) => {
+                        let encoded_entries = encode_stream_entries(entries);
+
+                        let encoded_stream = resp::array(&[
+                            resp::bulk_string(&key),
+                            resp::array(&encoded_entries),
+                        ]);
+
+                        encoded_streams.push(encoded_stream);
+                    }
+
+                    Err(DbError::WrongType) => return resp::wrongtype(),
+                    Err(_) => return resp::error("XREAD failed"),
+                }
+            }
+
+            resp::array(&encoded_streams)
+        }
         Err(e) => resp::error(&e),
     }
 

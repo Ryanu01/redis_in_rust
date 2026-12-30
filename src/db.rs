@@ -38,6 +38,7 @@ pub enum LPopResult {
 pub struct Db {
     data: Mutex<HashMap<String, StoredValue>>,
     notifications: Mutex<HashMap<String, Arc<Notify>>>,
+    stream_notifications: Notify
 }
 
 fn current_timestamp_ms() -> Result<u64, DbError> {
@@ -94,6 +95,7 @@ impl Db {
         Self {
             data: Mutex::new(HashMap::new()),
             notifications: Mutex::new(HashMap::new()),
+            stream_notifications: Notify::new()
         }
     }
 
@@ -384,96 +386,91 @@ impl Db {
             None => None,
         }
     }
+        
     pub async fn xadd(
-        &self,
-        key: String,
-        id: String,
-        fields: Vec<(String, String)>,
+        &self, 
+        key: String, 
+        id: String, 
+        fields: Vec<(String, String)>
     ) -> Result<String, DbError> {
-        let mut db = self.data.lock().await;
+        let id = {
+            let mut db = self.data.lock().await;
 
-        Self::remove_if_expired(&mut db, &key);
+            Self::remove_if_expired(&mut db, &key);
 
-        let last_id = match db.get(&key) {
-            Some(stored) => match &stored.data {
-                RedisValue::Stream(entries) => entries
-                    .last()
-                    .map(|entry| parse_stream_id(&entry.id))
-                    .transpose()?,
-                _ => return Err(DbError::WrongType),
-            },
-            None => None,
+            let last_id = match db.get(&key) {
+                Some(stored) => match &stored.data {
+                    RedisValue::Stream(entries) => entries.last().map(|entry| parse_stream_id(&entry.id)).transpose()?,
+                    _ => return Err(DbError::WrongType)
+                },
+                None => None
+            };
+
+            let id = if id == "*" {
+                let now = current_timestamp_ms()?;
+
+                let (milliseconds, sequence) = match last_id {
+                    Some((last_ms, last_seq)) if now <= last_ms => (
+                    last_ms, 
+                        last_seq.checked_add(1).ok_or(DbError::InvalidStreamId)?
+                ),
+                    _ => (now, 0)
+                };
+                format!("{}-{}", milliseconds, sequence)
+            } else if let Some(milliseconds) = id.strip_suffix("-*") {
+                let milliseconds = milliseconds.parse::<u64>().map_err(|_| DbError::InvalidStreamId)?;
+
+                let sequence = match last_id {
+                    Some((last_ms, last_seq)) if last_ms == milliseconds => {
+                last_seq.checked_add(1).ok_or(DbError::InvalidStreamId)?
+            }
+
+            _ if milliseconds == 0 => 1,
+            _ => 0
         };
 
-        let id = if id == "*" {
-            let now = current_timestamp_ms()?;
-
-            let (milliseconds, sequence) = match last_id {
-                Some((last_ms, last_seq)) if now <= last_ms => (
-                    last_ms,
-                    last_seq.checked_add(1).ok_or(DbError::InvalidStreamId)?,
-                ),
-
-                _ => (now, 0),
+                format!("{}-{}", milliseconds, sequence)
+            }else {
+                id
             };
 
-            format!("{}-{}", milliseconds, sequence)
-        } else if let Some(milliseconds) = id.strip_suffix("-*") {
-            let milliseconds = milliseconds
-                .parse::<u64>()
-                .map_err(|_| DbError::InvalidStreamId)?;
+            let new_id = parse_stream_id(&id)?;
 
-            let sequence = match last_id {
-                Some((last_ms, last_seq)) if last_ms == milliseconds => {
-                    last_seq.checked_add(1).ok_or(DbError::InvalidStreamId)?
+            if new_id == (0, 0) {
+                return Err(DbError::InvalidStreamId);
+            }
+
+            if let Some(last_id) = last_id {
+                if new_id <= last_id {
+                    return Err(DbError::StreamIdNotGreater);
                 }
+            }
 
-                _ if milliseconds == 0 => 1,
-
-                _ => 0,
+            let entry = Streamentry {
+                id: id.clone(),
+                fields
             };
 
-            format!("{}-{}", milliseconds, sequence)
-        } else {
+            match db.get_mut(&key) {
+            Some(stored) => match &mut stored.data {
+                    RedisValue::Stream(entries) => {
+                        entries.push(entry);
+                    }
+                    _ => return Err(DbError::WrongType)
+                },
+
+                None => {
+                    db.insert(
+                        key,
+                        StoredValue { data: RedisValue::Stream(vec![entry]), expires_at: None },
+                    );
+                }
+            }
+
             id
         };
 
-        let new_id = parse_stream_id(&id)?;
-
-        if new_id == (0, 0) {
-            return Err(DbError::InvalidStreamId);
-        }
-
-        if let Some(last_id) = last_id {
-            if new_id <= last_id {
-                return Err(DbError::StreamIdNotGreater);
-            }
-        }
-
-        let entry = Streamentry {
-            id: id.clone(),
-            fields,
-        };
-
-        match db.get_mut(&key) {
-            Some(stored) => match &mut stored.data {
-                RedisValue::Stream(entries) => {
-                    entries.push(entry);
-                }
-                _ => return Err(DbError::WrongType),
-            },
-
-            None => {
-                db.insert(
-                    key,
-                    StoredValue {
-                        data: RedisValue::Stream(vec![entry]),
-                        expires_at: None,
-                    },
-                );
-            }
-        }
-
+        self.stream_notifications.notify_waiters();
         Ok(id)
     }
 
@@ -539,5 +536,44 @@ impl Db {
         }).cloned().collect();
 
         Ok(result)
+    }
+
+    pub async fn xread_blocking(
+        &self, 
+        streams: &[(String, String)],
+        timeout_ms: u64
+    ) -> Result<Option<Vec<(String, Vec<Streamentry>)>>, DbError> {
+        let wait_for_entries = async {
+            loop {
+                let notified = self.stream_notifications.notified();
+                tokio::pin!(notified);
+                notified.as_mut().enable();
+                let mut results = Vec::new();
+
+                for (key, start) in streams {
+                    let entries = self.xread(key, start).await?;
+
+                    if !entries.is_empty() {
+                        results.push((key.clone(), entries));
+                    }
+                }
+                    if !results.is_empty() {
+                        return Ok(Some(results));
+                    }
+
+                    notified.await;
+                
+            }
+
+            
+        };
+        if timeout_ms == 0 {
+                wait_for_entries.await
+            } else {
+                match tokio::time::timeout(Duration::from_millis(timeout_ms), wait_for_entries).await {
+                    Ok(result) => result,
+                    Err(_) => Ok(None)
+                }
+            }
     }
 }
