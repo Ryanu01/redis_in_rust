@@ -26,6 +26,7 @@ enum Command {
     Incr(String),
     Multi,
     Exec,
+    Discard,
 }
 
 fn parse_command(data: &[u8]) -> Result<Command, String> {
@@ -236,6 +237,14 @@ fn parse_command(data: &[u8]) -> Result<Command, String> {
             Ok(Command::Exec)
         }
 
+        Some("DISCARD") => {
+            if args.len() != 1 {
+                return Err("DISCARD takes no argument".into());
+            }
+
+            Ok(Command::Discard)
+        }
+
         Some(cmd) => Err(format!("Unknow command: {}", cmd)),
 
         None => Err("Empty command".into()),
@@ -278,6 +287,12 @@ pub async fn process_request(data: &[u8], db: &Db, transactions: &mut Transactio
             }
             Ok(Command::Multi) => {
                 return resp::error("MULTI calls can not be nested");
+            }
+
+            Ok(Command::Discard) => {
+                transactions.in_multi = false;
+                transactions.queue.clear();
+                return resp::simple_string("OK");
             }
             Ok(_) => {
                 transactions.queue.push(data.to_vec());
@@ -468,6 +483,8 @@ pub async fn process_request(data: &[u8], db: &Db, transactions: &mut Transactio
                 resp::array(&[])
             }
         }
+
+        Ok(Command::Discard) => resp::error("DISCARD without MULTI"),
 
         Err(e) => resp::error(&e),
     }
