@@ -515,4 +515,29 @@ impl Db {
 
         Ok(result)
     }
+
+    pub async fn xread(&self, key: &str, start: &str) -> Result<Vec<Streamentry>, DbError> {
+        let start_id = parse_stream_id(start)?;
+        let mut db = self.data.lock().await;
+
+        Self::remove_if_expired(&mut db, key);
+
+        let stored = match db.get(key) {
+            Some(stored) => stored,
+            None => return Ok(Vec::new())
+        };
+
+        let entries = match &stored.data {
+            RedisValue::Stream(entries) => entries,
+            _ => return Err(DbError::WrongType)
+        };
+
+        let result = entries.iter().filter(|entry| {
+            let entry_id = parse_stream_id(&entry.id).expect("Stream entries should always have valid IDs");
+
+            entry_id > start_id
+        }).cloned().collect();
+
+        Ok(result)
+    }
 }
