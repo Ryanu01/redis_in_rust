@@ -25,7 +25,8 @@
   - `TYPE <key>` → simple-string key type: `string`, `list`, `stream`, or `none`
   - `XADD <key> <id> <field> <value> [...]` → appends a stream entry and returns its ID; supports `*` and `<milliseconds>-*` auto-generated IDs, requires IDs greater than `0-0` and strictly increasing
   - `XRANGE <key> <start> <end>` → returns stream entries in the range as `[id, [field, value, ...]]` arrays; supports `-`, `+`, `<milliseconds>`, and `<milliseconds>-<sequence>` bounds
-- List waiters are notified when `RPUSH` or `LPUSH` adds values
+  - `XREAD [BLOCK <milliseconds>] STREAMS <key> ... <id> ...` → returns entries with IDs greater than the given IDs as `[key, [[id, [field, value, ...]], ...]]`; supports multiple streams. With `BLOCK`, returns immediately if matching entries exist, otherwise waits for new entries and returns a null array (`*-1`) on timeout; `BLOCK 0` waits indefinitely. With blocking reads, `$` resolves to the stream's latest ID at command start and returns only entries added afterward
+- List waiters are notified when `RPUSH` or `LPUSH` adds values; stream waiters are notified when `XADD` appends an entry
 - Expiry support: `PX` sets a TTL; expired keys are removed lazily on access
 - Error replies (`-ERR ...`) for unknown commands, invalid RESP, bad arguments, and unsupported options
 - Unit tests for commands and RESP parsing/encoding: `cargo test`
