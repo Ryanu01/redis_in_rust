@@ -265,10 +265,17 @@ pub async fn process_request(data: &[u8], db: &Db, transactions: &mut Transactio
         match parse_command(data) {
             Ok(Command::Exec) => {
                 transactions.in_multi = false;
-                transactions.queue.clear();
-                return resp::array(&[]);
-            }
 
+                let queued = std::mem::take(&mut transactions.queue);
+                let mut responses = Vec::with_capacity(queued.len());
+
+                for command_data in queued {
+                    let response = Box::pin(process_request(&command_data, db, transactions)).await;
+                    responses.push(response);
+                }
+
+                return resp::array(&responses);
+            }
             Ok(Command::Multi) => {
                 return resp::error("MULTI calls can not be nested");
             }
