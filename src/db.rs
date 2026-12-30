@@ -42,6 +42,7 @@ pub struct Db {
     data: Mutex<HashMap<String, StoredValue>>,
     notifications: Mutex<HashMap<String, Arc<Notify>>>,
     stream_notifications: Notify,
+    key_versions: Mutex<HashMap<String, u64>>,
 }
 
 fn current_timestamp_ms() -> Result<u64, DbError> {
@@ -99,7 +100,29 @@ impl Db {
             data: Mutex::new(HashMap::new()),
             notifications: Mutex::new(HashMap::new()),
             stream_notifications: Notify::new(),
+            key_versions: Mutex::new(HashMap::new()),
         }
+    }
+
+    async fn mark_modified(&self, key: &str) {
+        let mut versions = self.key_versions.lock().await;
+        *versions.entry(key.to_string()).or_insert(0) += 1;
+    }
+
+    pub async fn watch_keys(&self, keys: &[String]) -> HashMap<String, u64> {
+        let versions = self.key_versions.lock().await;
+
+        keys.iter()
+            .map(|key| (key.clone(), versions.get(key).copied().unwrap_or(0)))
+            .collect()
+    }
+
+    pub async fn watched_keys_changed(&self, watched: &HashMap<String, u64>) -> bool {
+        let versions = self.key_versions.lock().await;
+
+        watched
+            .iter()
+            .any(|(key, version)| versions.get(key).copied().unwrap_or(0) != *version)
     }
 
     fn remove_if_expired(db: &mut HashMap<String, StoredValue>, key: &str) {
@@ -120,7 +143,8 @@ impl Db {
             data: RedisValue::String(value),
             expires_at,
         };
-        self.data.lock().await.insert(key, stored);
+        self.data.lock().await.insert(key.clone(), stored);
+        self.mark_modified(&key).await;
     }
 
     pub async fn get(&self, key: &str) -> Result<Option<String>, DbError> {
@@ -172,6 +196,7 @@ impl Db {
         };
 
         if result.is_ok() {
+            self.mark_modified(&key).await;
             self.notify_waiters(&key, count).await;
         }
         result
@@ -264,6 +289,7 @@ impl Db {
         };
 
         if result.is_ok() {
+            self.mark_modified(&key).await;
             self.notify_waiters(&key, count).await;
         }
 
@@ -287,43 +313,51 @@ impl Db {
     }
 
     pub async fn lpop(&self, key: &str, count: Option<usize>) -> Result<LPopResult, DbError> {
-        let mut db = self.data.lock().await;
+        let (result, modified) = {
+            let mut db = self.data.lock().await;
 
-        Self::remove_if_expired(&mut db, key);
+            Self::remove_if_expired(&mut db, key);
 
-        match db.get_mut(key) {
-            Some(entry) => match &mut entry.data {
-                RedisValue::List(list) => match count {
-                    None => match list.is_empty() {
-                        true => Ok(LPopResult::Value(None)),
+            match db.get_mut(key) {
+                Some(entry) => match &mut entry.data {
+                    RedisValue::List(list) => match count {
+                        None => match list.is_empty() {
+                            true => (Ok(LPopResult::Value(None)), false),
 
-                        false => {
-                            let value = list.remove(0);
+                            false => {
+                                let value = list.remove(0);
 
-                            Ok(LPopResult::Value(Some(value)))
+                                (Ok(LPopResult::Value(Some(value))), true)
+                            }
+                        },
+
+                        Some(count) => {
+                            let remove_count = count.min(list.len());
+
+                            let removed: Vec<String> = list.drain(..remove_count).collect();
+                            let modified = !removed.is_empty();
+
+                            (Ok(LPopResult::Values(removed)), modified)
                         }
                     },
 
-                    Some(count) => {
-                        let remove_count = count.min(list.len());
-
-                        let removed: Vec<String> = list.drain(..remove_count).collect();
-
-                        Ok(LPopResult::Values(removed))
-                    }
+                    RedisValue::Stream(_) => (Err(DbError::WrongType), false),
+                    RedisValue::String(_) => (Err(DbError::WrongType), false),
                 },
 
-                RedisValue::Stream(_) => Err(DbError::WrongType),
-                RedisValue::String(_) => Err(DbError::WrongType),
-            },
+                None => match count {
+                    None => (Ok(LPopResult::Value(None)), false),
+                    Some(_) => (Ok(LPopResult::Values(Vec::new())), false),
+                },
+            }
+        };
 
-            None => match count {
-                None => Ok(LPopResult::Value(None)),
-                Some(_) => Ok(LPopResult::Values(Vec::new())),
-            },
+        if modified {
+            self.mark_modified(key).await;
         }
-    }
 
+        result
+    }
     async fn get_notifier(&self, key: &str) -> Arc<Notify> {
         let mut notifications = self.notifications.lock().await;
         notifications
@@ -469,7 +503,7 @@ impl Db {
 
                 None => {
                     db.insert(
-                        key,
+                        key.clone(),
                         StoredValue {
                             data: RedisValue::Stream(vec![entry]),
                             expires_at: None,
@@ -480,6 +514,8 @@ impl Db {
 
             id
         };
+
+        self.mark_modified(&key).await;
 
         self.stream_notifications.notify_waiters();
         Ok(id)
@@ -618,34 +654,44 @@ impl Db {
     }
 
     pub async fn incr(&self, key: &str) -> Result<i64, DbError> {
-        let mut db = self.data.lock().await;
+        let result = {
+            let mut db = self.data.lock().await;
 
-        Self::remove_if_expired(&mut db, key);
+            Self::remove_if_expired(&mut db, key);
 
-        match db.get_mut(key) {
-            Some(entry) => match &mut entry.data {
-                RedisValue::String(value) => {
-                    let current = value.parse::<i64>().map_err(|_| DbError::InvalidInteger)?;
-                    let next = current.checked_add(1).ok_or(DbError::InvalidInteger)?;
+            match db.get_mut(key) {
+                Some(entry) => match &mut entry.data {
+                    RedisValue::String(value) => {
+                        let current = value.parse::<i64>().map_err(|_| DbError::InvalidInteger)?;
+                        let next = current.checked_add(1).ok_or(DbError::InvalidInteger)?;
 
-                    *value = next.to_string();
+                        *value = next.to_string();
 
-                    Ok(next)
+                        Ok(next)
+                    }
+
+                    RedisValue::List(_) => Err(DbError::WrongType),
+                    RedisValue::Stream(_) => Err(DbError::WrongType),
+                },
+
+                None => {
+                    db.insert(
+                        key.to_string(),
+                        StoredValue {
+                            data: RedisValue::String("1".to_string()),
+                            expires_at: None,
+                        },
+                    );
+
+                    Ok(1)
                 }
-
-                RedisValue::List(_) => Err(DbError::WrongType),
-                RedisValue::Stream(_) => Err(DbError::WrongType),
-            },
-            None => {
-                db.insert(
-                    key.to_string(),
-                    StoredValue {
-                        data: RedisValue::String("1".to_string()),
-                        expires_at: None,
-                    },
-                );
-                Ok(1)
             }
+        };
+
+        if result.is_ok() {
+            self.mark_modified(key).await;
         }
+
+        result
     }
 }

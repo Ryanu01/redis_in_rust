@@ -1,3 +1,5 @@
+use std::collections::HashMap;
+
 use crate::{
     db::{Db, DbError, LPopResult, Streamentry},
     resp,
@@ -7,6 +9,7 @@ use crate::{
 pub struct TransactionState {
     pub in_multi: bool,
     pub queue: Vec<Vec<u8>>,
+    pub watched: HashMap<String, u64>,
 }
 enum Command {
     Ping,
@@ -284,6 +287,14 @@ pub async fn process_request(data: &[u8], db: &Db, transactions: &mut Transactio
             Ok(Command::Exec) => {
                 transactions.in_multi = false;
 
+                let watched_changed = db.watched_keys_changed(&transactions.watched).await;
+                transactions.watched.clear();
+
+                if watched_changed {
+                    transactions.queue.clear();
+                    return resp::null_array();
+                }
+
                 let queued = std::mem::take(&mut transactions.queue);
                 let mut responses = Vec::with_capacity(queued.len());
 
@@ -301,11 +312,11 @@ pub async fn process_request(data: &[u8], db: &Db, transactions: &mut Transactio
             Ok(Command::Discard) => {
                 transactions.in_multi = false;
                 transactions.queue.clear();
+                transactions.watched.clear();
                 return resp::simple_string("OK");
             }
 
             Ok(Command::Watch(_)) => {
-                transactions.in_multi = false;
                 return resp::error("WATCH inside MULTI is not allowed");
             }
             Ok(_) => {
@@ -500,7 +511,15 @@ pub async fn process_request(data: &[u8], db: &Db, transactions: &mut Transactio
 
         Ok(Command::Discard) => resp::error("DISCARD without MULTI"),
 
-        Ok(Command::Watch(_)) => resp::simple_string("OK"),
+        Ok(Command::Watch(keys)) => {
+            let versions = db.watch_keys(&keys).await;
+
+            for (key, version) in versions {
+                transactions.watched.entry(key).or_insert(version);
+            }
+
+            resp::simple_string("OK")
+        }
 
         Err(e) => resp::error(&e),
     }
