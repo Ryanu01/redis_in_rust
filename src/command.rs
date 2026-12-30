@@ -20,6 +20,7 @@ enum Command {
     Xread(Vec<(String, String)>, Option<u64>),
     Incr(String),
     Multi,
+    Exec,
 }
 
 fn parse_command(data: &[u8]) -> Result<Command, String> {
@@ -222,6 +223,14 @@ fn parse_command(data: &[u8]) -> Result<Command, String> {
             Ok(Command::Multi)
         }
 
+        Some("EXEC") => {
+            if args.len() != 1 {
+                return Err("EXEC takes no arguments".into());
+            }
+
+            Ok(Command::Exec)
+        }
+
         Some(cmd) => Err(format!("Unknow command: {}", cmd)),
 
         None => Err("Empty command".into()),
@@ -413,6 +422,8 @@ pub async fn process_request(data: &[u8], db: &Db) -> Vec<u8> {
         },
 
         Ok(Command::Multi) => resp::simple_string("OK"),
+
+        Ok(Command::Exec) => resp::error("EXEC without MULTI"),
 
         Err(e) => resp::error(&e),
     }
