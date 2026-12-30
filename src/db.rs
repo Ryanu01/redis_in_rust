@@ -635,7 +635,16 @@ impl Db {
                 RedisValue::List(_) => Err(DbError::WrongType),
                 RedisValue::Stream(_) => Err(DbError::WrongType),
             },
-            None => Err(DbError::KeyNotFound),
+            None => {
+                db.insert(
+                    key.to_string(),
+                    StoredValue {
+                        data: RedisValue::String("1".to_string()),
+                        expires_at: None,
+                    },
+                );
+                Ok(1)
+            }
         }
     }
 }
