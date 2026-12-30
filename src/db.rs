@@ -543,6 +543,12 @@ impl Db {
         streams: &[(String, String)],
         timeout_ms: u64
     ) -> Result<Option<Vec<(String, Vec<Streamentry>)>>, DbError> {
+ let mut resolved_streams = Vec::with_capacity(streams.len());
+
+        for (key, start) in streams {
+            let resolved_start = self.resolve_xread_id(key, start).await?;
+            resolved_streams.push((key.clone(), resolved_start));
+        }
         let wait_for_entries = async {
             loop {
                 let notified = self.stream_notifications.notified();
@@ -550,7 +556,7 @@ impl Db {
                 notified.as_mut().enable();
                 let mut results = Vec::new();
 
-                for (key, start) in streams {
+                for (key, start) in &resolved_streams {
                     let entries = self.xread(key, start).await?;
 
                     if !entries.is_empty() {
@@ -575,5 +581,26 @@ impl Db {
                     Err(_) => Ok(None)
                 }
             }
+    }
+
+ async fn resolve_xread_id(&self, key: &str, id: &str) -> Result<String, DbError> {
+        if id != "$" {
+            return Ok(id.to_string());
+        }
+
+        let mut db = self.data.lock().await;
+
+        Self::remove_if_expired(&mut db, key);
+
+        match db.get(key) {
+            Some(stored) => match &stored.data {
+                RedisValue::Stream(entries) => Ok(entries
+                    .last()
+                    .map(|entry| entry.id.clone())
+                    .unwrap_or_else(|| "0-0".to_string())),
+                _ => Err(DbError::WrongType),
+            },
+            None => Ok("0-0".to_string()),
+        }
     }
 }
