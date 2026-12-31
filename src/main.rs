@@ -25,7 +25,7 @@ async fn main() -> std::io::Result<()> {
     };
 
     let addr = format!("127.0.0.1:{}", config.port);
-    server::run(&addr, config.replicaof).await
+    server::run(&addr, config.port, config.replicaof).await
 }
 
 fn parse_config() -> Result<Config, String> {

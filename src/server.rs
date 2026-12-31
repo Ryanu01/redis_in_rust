@@ -4,14 +4,14 @@ use tokio::net::TcpListener;
 
 use crate::{connection, db::Db, replication};
 
-pub async fn run(addr: &str, replicaof: Option<(String, u16)>) -> std::io::Result<()> {
+pub async fn run(addr: &str, port: u16, replicaof: Option<(String, u16)>) -> std::io::Result<()> {
     let listner = TcpListener::bind(addr).await?;
     let is_replica = replicaof.is_some();
     let db = Arc::new(Db::with_role(is_replica));
 
-    if let Some((host, port)) = replicaof {
+    if let Some((host, master_port)) = replicaof {
         tokio::spawn(async move {
-            if let Err(e) = replication::handshake(&host, port).await {
+            if let Err(e) = replication::handshake(&host, master_port, port).await {
                 eprintln!("Replication error: {}", e);
             }
         });
