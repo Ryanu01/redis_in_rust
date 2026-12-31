@@ -2,8 +2,9 @@ use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpStream;
 
 const PING: &[u8] = b"*1\r\n$4\r\nPING\r\n";
-
+const PSYNC: &[u8] = b"*3\r\n$5\r\nPSYNC\r\n$1\r\n?\r\n$2\r\n-1\r\n";
 const REPLCONF_CAPA: &[u8] = b"*3\r\n$8\r\nREPLCONF\r\n$4\r\ncapa\r\n$6\r\npsync2\r\n";
+
 pub async fn handshake(host: &str, master_port: u16, listening_port: u16) -> std::io::Result<()> {
     let mut stream = TcpStream::connect((host, master_port)).await?;
     send_and_read_reply(&mut stream, PING).await?;
@@ -17,6 +18,7 @@ pub async fn handshake(host: &str, master_port: u16, listening_port: u16) -> std
 
     send_and_read_reply(&mut stream, replconf_port.as_bytes()).await?;
     send_and_read_reply(&mut stream, REPLCONF_CAPA).await?;
+    send_and_read_reply(&mut stream, PSYNC).await?;
     let mut buf = [0; 1024];
 
     loop {
