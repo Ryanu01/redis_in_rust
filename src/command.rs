@@ -32,6 +32,7 @@ enum Command {
     Discard,
     Watch(Vec<String>),
     Unwatch,
+    Info(Option<String>),
 }
 
 fn parse_command(data: &[u8]) -> Result<Command, String> {
@@ -264,6 +265,14 @@ fn parse_command(data: &[u8]) -> Result<Command, String> {
             }
 
             Ok(Command::Unwatch)
+        }
+
+        Some("INFO") => {
+            if args.len() > 2 {
+                return Err("INFO accepts at most one section".into());
+            }
+
+            Ok(Command::Info(args.get(1).cloned()))
         }
 
         Some(cmd) => Err(format!("Unknow command: {}", cmd)),
@@ -533,6 +542,11 @@ pub async fn process_request(data: &[u8], db: &Db, transactions: &mut Transactio
         Ok(Command::Unwatch) => {
             transactions.watched.clear();
             resp::simple_string("OK")
+        }
+
+        Ok(Command::Info(_)) => {
+            let info = format!("role:{}", db.role());
+            resp::bulk_string(&info)
         }
 
         Err(e) => resp::error(&e),

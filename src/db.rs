@@ -43,6 +43,7 @@ pub struct Db {
     notifications: Mutex<HashMap<String, Arc<Notify>>>,
     stream_notifications: Notify,
     key_versions: Mutex<HashMap<String, u64>>,
+    is_replica: bool,
 }
 
 fn current_timestamp_ms() -> Result<u64, DbError> {
@@ -96,12 +97,21 @@ fn parse_range_id(id: &str, is_end: bool) -> Result<(u64, u64), DbError> {
 
 impl Db {
     pub fn new() -> Self {
+        Self::with_role(false)
+    }
+
+    pub fn with_role(is_replica: bool) -> Self {
         Self {
             data: Mutex::new(HashMap::new()),
             notifications: Mutex::new(HashMap::new()),
             stream_notifications: Notify::new(),
             key_versions: Mutex::new(HashMap::new()),
+            is_replica,
         }
+    }
+
+    pub fn role(&self) -> &'static str {
+        if self.is_replica { "slave" } else { "master" }
     }
 
     async fn mark_modified(&self, key: &str) {
