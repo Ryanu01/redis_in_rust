@@ -101,6 +101,7 @@ fn parse_range_id(id: &str, is_end: bool) -> Result<(u64, u64), DbError> {
 }
 
 impl Db {
+    #[allow(dead_code)]
     pub fn new() -> Self {
         Self::with_role(false)
     }

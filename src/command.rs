@@ -11,6 +11,7 @@ pub struct TransactionState {
     pub queue: Vec<Vec<u8>>,
     pub watched: HashMap<String, u64>,
 }
+#[allow(dead_code)]
 enum Command {
     Ping,
     Echo(String),
@@ -34,6 +35,7 @@ enum Command {
     Unwatch,
     Info(Option<String>),
     ReplConf,
+    Psync,
 }
 
 fn parse_command(data: &[u8]) -> Result<Command, String> {
@@ -277,6 +279,14 @@ fn parse_command(data: &[u8]) -> Result<Command, String> {
         }
 
         Some("REPLCONF") => Ok(Command::ReplConf),
+
+        Some("PSYNC") => {
+            if args.len() != 3 {
+                return Err("PSYNC requires replication ID and offset".into());
+            }
+
+            Ok(Command::Psync)
+        }
 
         Some(cmd) => Err(format!("Unknow command: {}", cmd)),
 
@@ -558,6 +568,16 @@ pub async fn process_request(data: &[u8], db: &Db, transactions: &mut Transactio
         }
 
         Ok(Command::ReplConf) => resp::simple_string("OK"),
+
+        Ok(Command::Psync) => {
+            let response = format!(
+                "FULLRESYNC {} {}",
+                db.master_replid(),
+                db.master_repl_offset()
+            );
+
+            resp::simple_string(&response)
+        }
 
         Err(e) => resp::error(&e),
     }
