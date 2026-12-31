@@ -545,7 +545,12 @@ pub async fn process_request(data: &[u8], db: &Db, transactions: &mut Transactio
         }
 
         Ok(Command::Info(_)) => {
-            let info = format!("role:{}", db.role());
+            let info = format!(
+                "role:{}\r\nmaster_replid:{}\r\nmaster_repl_offset:{}\r\n",
+                db.role(),
+                db.master_replid(),
+                db.master_repl_offset()
+            );
             resp::bulk_string(&info)
         }
 

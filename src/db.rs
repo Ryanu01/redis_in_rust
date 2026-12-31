@@ -1,6 +1,9 @@
 use std::{
     collections::HashMap,
-    sync::Arc,
+    sync::{
+        Arc,
+        atomic::{AtomicU64, Ordering},
+    },
     time::{Duration, Instant, SystemTime, UNIX_EPOCH},
 };
 
@@ -44,8 +47,10 @@ pub struct Db {
     stream_notifications: Notify,
     key_versions: Mutex<HashMap<String, u64>>,
     is_replica: bool,
+    master_replid: String,
+    master_repl_offset: AtomicU64,
 }
-
+const DEFAULT_MASTER_REPLID: &str = "8371b4fb1155b71f4a04d3e1bc3e18c4a990aeeb";
 fn current_timestamp_ms() -> Result<u64, DbError> {
     let duration = SystemTime::now()
         .duration_since(UNIX_EPOCH)
@@ -107,7 +112,17 @@ impl Db {
             stream_notifications: Notify::new(),
             key_versions: Mutex::new(HashMap::new()),
             is_replica,
+            master_replid: DEFAULT_MASTER_REPLID.to_string(),
+            master_repl_offset: AtomicU64::new(0),
         }
+    }
+
+    pub fn master_replid(&self) -> &str {
+        &self.master_replid
+    }
+
+    pub fn master_repl_offset(&self) -> u64 {
+        self.master_repl_offset.load(Ordering::Relaxed)
     }
 
     pub fn role(&self) -> &'static str {
