@@ -3,6 +3,7 @@
 mod command;
 mod connection;
 mod db;
+mod replication;
 mod resp;
 mod server;
 #[cfg(test)]
@@ -24,7 +25,7 @@ async fn main() -> std::io::Result<()> {
     };
 
     let addr = format!("127.0.0.1:{}", config.port);
-    server::run(&addr, config.replicaof.is_some()).await
+    server::run(&addr, config.replicaof).await
 }
 
 fn parse_config() -> Result<Config, String> {
