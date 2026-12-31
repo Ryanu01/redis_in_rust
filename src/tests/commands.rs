@@ -885,3 +885,76 @@ async fn unwatch_clears_watched_keys() {
         "+OK\r\n"
     );
 }
+
+#[tokio::test]
+async fn info_returns_replication_fields_for_master() {
+    let db = Db::new();
+
+    assert_eq!(
+        process(&db, &["INFO"]).await,
+        "$91\r\nrole:master\r\nmaster_replid:8371b4fb1155b71f4a04d3e1bc3e18c4a990aeeb\r\nmaster_repl_offset:0\r\n\r\n"
+    );
+    assert_eq!(
+        process(&db, &["INFO", "replication"]).await,
+        "$91\r\nrole:master\r\nmaster_replid:8371b4fb1155b71f4a04d3e1bc3e18c4a990aeeb\r\nmaster_repl_offset:0\r\n\r\n"
+    );
+}
+
+#[tokio::test]
+async fn info_returns_slave_role_for_replica() {
+    let db = Db::with_role(true);
+
+    assert_eq!(
+        process(&db, &["INFO", "replication"]).await,
+        "$90\r\nrole:slave\r\nmaster_replid:8371b4fb1155b71f4a04d3e1bc3e18c4a990aeeb\r\nmaster_repl_offset:0\r\n\r\n"
+    );
+}
+
+#[tokio::test]
+async fn info_rejects_too_many_arguments() {
+    let db = Db::new();
+
+    assert_eq!(
+        process(&db, &["INFO", "replication", "extra"]).await,
+        "-ERR INFO accepts at most one section\r\n"
+    );
+}
+
+#[tokio::test]
+async fn replconf_returns_ok() {
+    let db = Db::new();
+
+    assert_eq!(
+        process(&db, &["REPLCONF", "listening-port", "6380"]).await,
+        "+OK\r\n"
+    );
+    assert_eq!(
+        process(&db, &["REPLCONF", "capa", "psync2"]).await,
+        "+OK\r\n"
+    );
+    assert_eq!(process(&db, &["replconf"]).await, "+OK\r\n");
+}
+
+#[tokio::test]
+async fn psync_returns_fullresync_with_master_replication_state() {
+    let db = Db::new();
+
+    assert_eq!(
+        process(&db, &["PSYNC", "?", "-1"]).await,
+        "+FULLRESYNC 8371b4fb1155b71f4a04d3e1bc3e18c4a990aeeb 0\r\n"
+    );
+    assert_eq!(
+        process(&db, &["psync", "?", "-1"]).await,
+        "+FULLRESYNC 8371b4fb1155b71f4a04d3e1bc3e18c4a990aeeb 0\r\n"
+    );
+}
+
+#[tokio::test]
+async fn psync_requires_replication_id_and_offset() {
+    let db = Db::new();
+
+    assert_eq!(
+        process(&db, &["PSYNC", "?"]).await,
+        "-ERR PSYNC requires replication ID and offset\r\n"
+    );
+}

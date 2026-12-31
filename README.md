@@ -1,17 +1,26 @@
 ### Redis implementation in Rust
 
-- Async TCP server built with Tokio, bound to `127.0.0.1:6379`
+- Async TCP server built with Tokio, bound to `127.0.0.1:6379` by default
+- CLI configuration:
+  - `--port <port>` changes the listening port
+  - `--replicaof <host> <port>` starts the server as a replica and initiates the replication handshake with the configured master
 - Each connection handled in its own spawned async task
 - Shared thread-safe in-memory store (`Arc<Db>` wrapping `Mutex<HashMap<...>>`) across connections
 - Modular layout:
-  - `src/server.rs` — listener and connection spawning
+  - `src/server.rs` — listener, connection spawning, and replica handshake startup
   - `src/connection.rs` — per-connection read/write loop
   - `src/resp.rs` — RESP request parsing and response encoding
-  - `src/db.rs` — storage types, list/stream operations, key version tracking, blocking notifications, and lazy expiry
-  - `src/command.rs` — command parsing, transactions, and dispatch
+  - `src/db.rs` — storage types, list/stream operations, key version tracking, blocking notifications, lazy expiry, and replication role/metadata
+  - `src/command.rs` — command parsing, transactions, replication commands, and dispatch
+  - `src/replication.rs` — replica-to-master handshake (`PING`, `REPLCONF`, `PSYNC`)
 - RESP parser handles arrays (`*<n>`) and bulk strings (`$<len>`) with length validation
 - Supports string, list, and stream values; type mismatches return a `WRONGTYPE` error
 - Transactions are connection-scoped and support optimistic locking with `WATCH`/`UNWATCH` and key modification tracking
+- Replication:
+  - Servers default to the `master` role; `--replicaof` starts a replica with role `slave`
+  - Replicas perform the handshake by sending `PING`, `REPLCONF listening-port <port>`, `REPLCONF capa psync2`, and `PSYNC ? -1`
+  - Masters reply `+OK` to `REPLCONF` and `+FULLRESYNC <master_replid> <master_repl_offset>` to `PSYNC`
+  - The master replication ID is initialized to `8371b4fb1155b71f4a04d3e1bc3e18c4a990aeeb` and the offset starts at `0`
 - Supported commands:
   - `PING` → `+PONG`
   - `ECHO <message>` → bulk string reply
@@ -33,7 +42,17 @@
   - `DISCARD` → aborts the current transaction, discarding queued commands and watched keys, and returns `+OK`; returns an error without `MULTI`
   - `WATCH <key> [<key> ...]` → watches keys for modification by other clients and returns `+OK`; not allowed inside `MULTI`
   - `UNWATCH` → clears all watched keys for the connection and returns `+OK`
+  - `INFO [section]` → bulk string with replication fields: `role`, `master_replid`, and `master_repl_offset`
+  - `REPLCONF <arguments...>` → `+OK` (master-side replication handshake)
+  - `PSYNC <replication-id> <offset>` → `+FULLRESYNC <master_replid> <master_repl_offset>`
 - List waiters are notified when `RPUSH` or `LPUSH` adds values; stream waiters are notified when `XADD` appends an entry
 - Expiry support: `PX` sets a TTL; expired keys are removed lazily on access
 - Error replies (`-ERR ...`) for unknown commands, invalid RESP, bad arguments, and unsupported options
-- Unit tests for commands, transactions/optimistic locking, streams, and RESP parsing/encoding: `cargo test`
+- Unit tests for commands, transactions/optimistic locking, streams, replication handshake, configuration parsing, and RESP parsing/encoding: `cargo test`
+
+### Running
+
+```bash
+cargo run -- --port 6379
+cargo run -- --port 6380 --replicaof "localhost 6379"
+```

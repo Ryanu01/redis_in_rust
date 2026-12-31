@@ -9,6 +9,7 @@ mod server;
 #[cfg(test)]
 mod tests;
 
+#[derive(Debug, PartialEq, Eq)]
 struct Config {
     port: u16,
     replicaof: Option<(String, u16)>,
@@ -29,7 +30,14 @@ async fn main() -> std::io::Result<()> {
 }
 
 fn parse_config() -> Result<Config, String> {
-    let mut args = std::env::args().skip(1);
+    parse_config_from(std::env::args().skip(1))
+}
+
+fn parse_config_from<I>(args: I) -> Result<Config, String>
+where
+    I: IntoIterator<Item = String>,
+{
+    let mut args = args.into_iter();
     let mut config = Config {
         port: 6379,
         replicaof: None,

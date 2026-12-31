@@ -1,4 +1,6 @@
 mod commands;
+mod config;
+mod replication;
 mod resp;
 
 use crate::{command, db::Db};
