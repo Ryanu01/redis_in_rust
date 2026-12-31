@@ -33,6 +33,7 @@ enum Command {
     Watch(Vec<String>),
     Unwatch,
     Info(Option<String>),
+    ReplConf,
 }
 
 fn parse_command(data: &[u8]) -> Result<Command, String> {
@@ -274,6 +275,8 @@ fn parse_command(data: &[u8]) -> Result<Command, String> {
 
             Ok(Command::Info(args.get(1).cloned()))
         }
+
+        Some("REPLCONF") => Ok(Command::ReplConf),
 
         Some(cmd) => Err(format!("Unknow command: {}", cmd)),
 
@@ -553,6 +556,8 @@ pub async fn process_request(data: &[u8], db: &Db, transactions: &mut Transactio
             );
             resp::bulk_string(&info)
         }
+
+        Ok(Command::ReplConf) => resp::simple_string("OK"),
 
         Err(e) => resp::error(&e),
     }
