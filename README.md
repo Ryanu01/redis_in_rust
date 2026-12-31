@@ -10,8 +10,13 @@
   - `src/server.rs` — listener, connection spawning, and replica handshake startup
   - `src/connection.rs` — per-connection read/write loop
   - `src/resp.rs` — RESP request parsing and response encoding
-  - `src/db.rs` — storage types, list/stream operations, key version tracking, blocking notifications, lazy expiry, and replication role/metadata
-  - `src/command.rs` — command parsing, transactions, replication commands, and dispatch
+  - `src/db/mod.rs` — storage types, replication role/metadata, key version tracking, lazy expiry, and key type lookup
+  - `src/db/strings.rs` — string operations and `INCR`
+  - `src/db/lists.rs` — list operations and blocking list waiters
+  - `src/db/streams.rs` — stream operations, ID parsing, and blocking stream waiters
+  - `src/command/mod.rs` — command types, transaction state, and request entry point
+  - `src/command/parser.rs` — command parsing and argument validation
+  - `src/command/execute.rs` — command execution and reply encoding
   - `src/replication.rs` — replica-to-master handshake (`PING`, `REPLCONF`, `PSYNC`)
 - RESP parser handles arrays (`*<n>`) and bulk strings (`$<len>`) with length validation
 - Supports string, list, and stream values; type mismatches return a `WRONGTYPE` error
