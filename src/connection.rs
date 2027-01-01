@@ -58,18 +58,16 @@ pub async fn handle(mut stream: TcpStream, db: Arc<Db>) -> std::io::Result<()> {
 
                     let frame: Vec<u8> = pending.drain(..frame_length).collect();
 
-                    if let Ok(args) = resp::parse_request(&frame) {
-                        if args
+                    if let Ok(args) = resp::parse_request(&frame)
+                        && args
                             .first()
                             .is_some_and(|command| command.eq_ignore_ascii_case("REPLCONF"))
-                            && args
-                                .get(1)
-                                .is_some_and(|argument| argument.eq_ignore_ascii_case("ACK"))
-                        {
-                            if let Some(offset) = args.get(2).and_then(|value| value.parse().ok()) {
-                                db.update_replica_ack(replica_id, offset).await;
-                            }
-                        }
+                        && args
+                            .get(1)
+                            .is_some_and(|argument| argument.eq_ignore_ascii_case("ACK"))
+                        && let Some(offset) = args.get(2).and_then(|value| value.parse().ok())
+                    {
+                        db.update_replica_ack(replica_id, offset).await;
                     }
                 }
             }

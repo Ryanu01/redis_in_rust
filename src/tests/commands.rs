@@ -1,4 +1,4 @@
-use std::time::Duration;
+use std::{sync::Arc, time::Duration};
 
 use tokio::sync::mpsc;
 
@@ -1037,4 +1037,158 @@ async fn failed_write_commands_are_not_propagated() {
         "-ERR The ID specified in XADD must be greater than 0-0\r\n"
     );
     assert!(receiver.try_recv().is_err());
+}
+
+#[tokio::test]
+async fn wait_returns_zero_without_replicas() {
+    let db = Db::new();
+
+    assert_eq!(process(&db, &["WAIT", "0", "60000"]).await, ":0\r\n");
+    assert_eq!(process(&db, &["wait", "3", "500"]).await, ":0\r\n");
+}
+
+#[tokio::test]
+async fn wait_rejects_invalid_arguments() {
+    let db = Db::new();
+
+    assert_eq!(
+        process(&db, &["WAIT"]).await,
+        "-ERR WAIT requires numreplicas and timeout\r\n"
+    );
+    assert_eq!(
+        process(&db, &["WAIT", "0"]).await,
+        "-ERR WAIT requires numreplicas and timeout\r\n"
+    );
+    assert_eq!(
+        process(&db, &["WAIT", "0", "500", "extra"]).await,
+        "-ERR WAIT requires numreplicas and timeout\r\n"
+    );
+    assert_eq!(
+        process(&db, &["WAIT", "abc", "500"]).await,
+        "-ERR Invalid WAIT numreplicas\r\n"
+    );
+    assert_eq!(
+        process(&db, &["WAIT", "0", "abc"]).await,
+        "-ERR Invalid WAIT timeout\r\n"
+    );
+    assert_eq!(
+        process(&db, &["WAIT", "-1", "500"]).await,
+        "-ERR Invalid WAIT numreplicas\r\n"
+    );
+}
+
+#[tokio::test]
+async fn wait_returns_connected_replicas_when_no_writes_are_pending() {
+    let db = Db::new();
+    let mut receivers = Vec::new();
+
+    for _ in 0..3 {
+        let (sender, receiver) = mpsc::unbounded_channel::<Vec<u8>>();
+        db.add_replica(sender).await;
+        receivers.push(receiver);
+    }
+
+    assert_eq!(process(&db, &["WAIT", "1", "500"]).await, ":3\r\n");
+    assert_eq!(process(&db, &["WAIT", "3", "500"]).await, ":3\r\n");
+    assert_eq!(process(&db, &["WAIT", "9", "500"]).await, ":3\r\n");
+
+    for receiver in &mut receivers {
+        assert!(receiver.try_recv().is_err());
+    }
+}
+
+#[tokio::test]
+async fn wait_sends_getack_after_writes_and_tracks_offsets() {
+    let db = Db::new();
+    let (sender, mut receiver) = mpsc::unbounded_channel::<Vec<u8>>();
+    let replica_id = db.add_replica(sender).await;
+    let set_foo = encode_request(&["SET", "foo", "1"]);
+    let getack = encode_request(&["REPLCONF", "GETACK", "*"]);
+
+    assert_eq!(process(&db, &["SET", "foo", "1"]).await, "+OK\r\n");
+    assert_eq!(receiver.try_recv().unwrap(), set_foo);
+    assert_eq!(db.master_repl_offset(), set_foo.len() as u64);
+
+    let wait = process(&db, &["WAIT", "1", "500"]);
+    let replica = async {
+        assert_eq!(receiver.recv().await.unwrap(), getack.clone());
+        db.update_replica_ack(replica_id, set_foo.len() as u64)
+            .await;
+    };
+    let (response, _) = tokio::join!(wait, replica);
+    assert_eq!(response, ":1\r\n");
+    assert_eq!(
+        db.master_repl_offset(),
+        (set_foo.len() + getack.len()) as u64
+    );
+
+    assert_eq!(process(&db, &["WAIT", "1", "500"]).await, ":1\r\n");
+    assert!(receiver.try_recv().is_err());
+
+    let set_bar = encode_request(&["SET", "bar", "2"]);
+    assert_eq!(process(&db, &["SET", "bar", "2"]).await, "+OK\r\n");
+    assert_eq!(receiver.try_recv().unwrap(), set_bar);
+    let target = db.master_repl_offset();
+    assert_eq!(
+        target,
+        (set_foo.len() + getack.len() + set_bar.len()) as u64
+    );
+
+    let wait = process(&db, &["WAIT", "1", "500"]);
+    let replica = async {
+        assert_eq!(receiver.recv().await.unwrap(), getack.clone());
+        db.update_replica_ack(replica_id, target).await;
+    };
+    let (response, _) = tokio::join!(wait, replica);
+    assert_eq!(response, ":1\r\n");
+    assert_eq!(db.master_repl_offset(), target + getack.len() as u64);
+}
+
+#[tokio::test]
+async fn wait_returns_acknowledged_count_when_timeout_expires() {
+    let db = Db::new();
+    let (sender, mut receiver) = mpsc::unbounded_channel::<Vec<u8>>();
+    db.add_replica(sender).await;
+    let set_request = encode_request(&["SET", "foo", "1"]);
+
+    assert_eq!(process(&db, &["SET", "foo", "1"]).await, "+OK\r\n");
+    assert_eq!(receiver.try_recv().unwrap(), set_request);
+
+    let wait = process(&db, &["WAIT", "1", "25"]);
+    let replica = async { receiver.recv().await.unwrap() };
+    let (response, getack) = tokio::join!(wait, replica);
+
+    assert_eq!(response, ":0\r\n");
+    assert_eq!(getack, encode_request(&["REPLCONF", "GETACK", "*"]));
+}
+
+#[tokio::test]
+async fn wait_waits_for_requested_replica_acknowledgements() {
+    let db = Arc::new(Db::new());
+    let (first_sender, mut first_receiver) = mpsc::unbounded_channel::<Vec<u8>>();
+    let (second_sender, mut second_receiver) = mpsc::unbounded_channel::<Vec<u8>>();
+    let first_id = db.add_replica(first_sender).await;
+    let second_id = db.add_replica(second_sender).await;
+
+    let set_request = encode_request(&["SET", "foo", "1"]);
+    assert_eq!(process(db.as_ref(), &["SET", "foo", "1"]).await, "+OK\r\n");
+    assert_eq!(first_receiver.recv().await.unwrap(), set_request.clone());
+    assert_eq!(second_receiver.recv().await.unwrap(), set_request.clone());
+
+    let wait_db = Arc::clone(&db);
+    let wait_task =
+        tokio::spawn(async move { process(wait_db.as_ref(), &["WAIT", "2", "500"]).await });
+
+    let getack = encode_request(&["REPLCONF", "GETACK", "*"]);
+    assert_eq!(first_receiver.recv().await.unwrap(), getack.clone());
+    assert_eq!(second_receiver.recv().await.unwrap(), getack);
+
+    db.update_replica_ack(first_id, set_request.len() as u64)
+        .await;
+    tokio::time::sleep(Duration::from_millis(20)).await;
+    assert!(!wait_task.is_finished());
+
+    db.update_replica_ack(second_id, set_request.len() as u64)
+        .await;
+    assert_eq!(wait_task.await.unwrap(), ":2\r\n");
 }

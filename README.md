@@ -1,6 +1,6 @@
 # Redis in Rust
 
-A lightweight Redis-compatible in-memory server written in Rust with Tokio. It supports RESP, strings, lists, streams, transactions, key expiry, and replication with RDB full sync and live command propagation.
+A lightweight Redis-compatible in-memory server written in Rust with Tokio. It supports RESP, strings, lists, streams, transactions, key expiry, and replication with RDB full sync, live command propagation, and `WAIT`-based durability checks.
 
 ## Features
 
@@ -14,6 +14,7 @@ A lightweight Redis-compatible in-memory server written in Rust with Tokio. It s
   - Full resync using the embedded empty RDB payload
   - Live propagation of successful write commands to all connected replicas
   - Replica-side command processing and `REPLCONF GETACK *` offset acknowledgements
+  - Master-side `WAIT` with per-replica ACK tracking, timeout handling, and offset synchronization
 
 ## Quick Start
 
@@ -42,6 +43,7 @@ redis-cli -p 6379 PING
 redis-cli -p 6379 SET foo bar
 redis-cli -p 6379 GET foo
 redis-cli -p 6380 GET foo
+redis-cli -p 6379 WAIT 1 500
 ```
 
 ## Configuration
@@ -62,6 +64,7 @@ redis-cli -p 6380 GET foo
 | `INFO [section]` | Returns replication fields: `role`, `master_replid`, and `master_repl_offset` |
 | `REPLCONF <arguments...>` | Returns `+OK`; `REPLCONF GETACK *` returns `REPLCONF ACK <offset>` |
 | `PSYNC <replication-id> <offset>` | Returns `+FULLRESYNC <master_replid> <master_repl_offset>` followed by the empty RDB payload |
+| `WAIT <numreplicas> <timeout>` | Waits until the requested number of replicas acknowledge all previous writes, or `<timeout>` milliseconds expire; returns the number of replicas that acknowledged those writes |
 
 ### Keys and Strings
 
@@ -120,11 +123,15 @@ Master  -> Replica: +FULLRESYNC <master_replid> <master_repl_offset>
 
 After the full resync:
 
-- Successful write commands (`SET`, `INCR`, `RPUSH`, `LPUSH`, `LPOP`, `BLPOP`, and `XADD`) are propagated as raw RESP requests to every connected replica.
+- Successful write commands (`SET`, `INCR`, `RPUSH`, `LPUSH`, `LPOP`, `BLPOP`, and `XADD`) advance `master_repl_offset` and are propagated as raw RESP requests to every connected replica.
 - The replica applies propagated commands silently and tracks the number of processed command bytes in `master_repl_offset`.
 - `REPLCONF GETACK *` is answered with `REPLCONF ACK <offset>`. The reported offset excludes the `GETACK` request currently being processed, then the request's bytes are added to the offset.
+- The master also adds the `GETACK` frame length to its offset so master and replica offsets stay aligned for later writes and `WAIT` calls.
+- `WAIT` sends `REPLCONF GETACK *` to connected replicas when there are pending writes since the previous `WAIT`. It completes when at least `<numreplicas>` replicas acknowledge the target offset or `<timeout>` milliseconds expire, and returns the number acknowledged at that point.
+- With no pending writes, `WAIT` immediately returns the number of connected replicas that are in sync (for example, `WAIT 9 500` with 7 connected replicas returns `7`).
+- The master parses `REPLCONF ACK <offset>` replies from each replica connection, records their acknowledged offsets, and removes replicas from its registry when their connections close.
 - A replica can receive multiple commands in one TCP read, or a single command split across multiple reads, and processes each complete RESP frame in order.
-- Commands that fail or are not writes are not propagated.
+- Commands that fail or are not writes are not propagated, and `WAIT` itself is not a write command.
 
 The default master replication ID is `8371b4fb1155b71f4a04d3e1bc3e18c4a990aeeb`, and the initial offset is `0`. The empty RDB payload is embedded from `empty.rdb` at compile time.
 
@@ -134,21 +141,21 @@ The default master replication ID is `8371b4fb1155b71f4a04d3e1bc3e18c4a990aeeb`,
 src/
 ├── main.rs                  # CLI entry point and configuration parsing
 ├── server.rs                # Listener, connection tasks, and replica startup
-├── connection.rs            # Per-connection command loop and replica writer task
+├── connection.rs            # Per-connection loop, replica ACK parsing, and writer task
 ├── resp.rs                  # RESP parsing, framing, and response encoding
 ├── rdb.rs                   # Embedded empty RDB payload encoding
 ├── replication.rs           # Replica handshake, RDB download, and command processing
 ├── command/
 │   ├── mod.rs               # Command definitions, transactions, and request handling
-│   ├── parser.rs            # Command parsing and argument validation
-│   └── execute.rs           # Command execution and response generation
+│   ├── parser.rs            # Command parsing, including WAIT argument validation
+│   └── execute.rs           # Command execution, responses, and WAIT coordination
 ├── db/
 │   ├── mod.rs               # Shared Db state, replication metadata, expiry, key versions
 │   ├── strings.rs           # String and INCR operations
 │   ├── lists.rs             # List operations and blocking waiters
 │   ├── streams.rs           # Stream operations, IDs, and blocking waiters
-│   └── replication.rs       # Replica registration and write propagation
-└── tests/                   # Unit tests for commands, config, RESP, and replication
+│   └── replication.rs       # Replica registry, ACK tracking, propagation, GETACK, and WAIT
+└── tests/                   # Unit tests for commands, config, RESP, WAIT, and replication
 ```
 
 - `Arc<Db>` is shared across all client and replication tasks.
@@ -163,7 +170,7 @@ cargo test
 cargo clippy --all-targets -- -D warnings
 ```
 
-The test suite covers command behavior, blocking list and stream reads, transactions and optimistic locking, configuration parsing, RESP parsing and frame boundaries, replication handshake and RDB consumption, replica command processing, ACK offset tracking, and write propagation to multiple replicas.
+The test suite (76 tests) covers command behavior, blocking list and stream reads, transactions and optimistic locking, configuration parsing, RESP parsing and frame boundaries, replication handshake and RDB consumption, replica command processing, ACK offset tracking, write propagation to multiple replicas, `WAIT` validation, connected-replica counting, timeout behavior, ACK thresholds, and master-side replica ACK parsing.
 
 ## Current Scope
 
