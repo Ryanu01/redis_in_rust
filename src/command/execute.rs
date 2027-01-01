@@ -201,7 +201,20 @@ pub(super) async fn execute_command(
             resp::bulk_string(&info)
         }
 
-        Command::ReplConf => resp::simple_string("OK"),
+        Command::ReplConf(args) => {
+            if args
+                .first()
+                .is_some_and(|subcommand| subcommand.eq_ignore_ascii_case("GETACK"))
+            {
+                resp::array(&[
+                    resp::bulk_string("REPLCONF"),
+                    resp::bulk_string("ACK"),
+                    resp::bulk_string("0"),
+                ])
+            } else {
+                resp::simple_string("OK")
+            }
+        }
 
         Command::Psync => {
             let mut response = resp::simple_string(&format!(

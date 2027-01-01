@@ -38,7 +38,7 @@ enum Command {
     Watch(Vec<String>),
     Unwatch,
     Info(Option<String>),
-    ReplConf,
+    ReplConf(Vec<String>),
     Psync,
 }
 

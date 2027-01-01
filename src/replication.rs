@@ -61,7 +61,13 @@ pub async fn handshake(
             };
 
             let frame: Vec<u8> = pending.drain(..frame_length).collect();
-            let _response = command::process_request(&frame, &db, &mut transactions).await;
+            let should_ack = is_replconf_getack(&frame);
+            let response = command::process_request(&frame, &db, &mut transactions).await;
+
+            if should_ack {
+                stream.write_all(&response).await?;
+                stream.flush().await?;
+            }
         }
     }
 
@@ -93,4 +99,14 @@ async fn read_reply_line(stream: &mut TcpStream) -> std::io::Result<String> {
             return Ok(String::from_utf8_lossy(&line).into_owned());
         }
     }
+}
+
+fn is_replconf_getack(frame: &[u8]) -> bool {
+    resp::parse_request(frame).is_ok_and(|args| {
+        args.first()
+            .is_some_and(|command| command.eq_ignore_ascii_case("REPLCONF"))
+            && args
+                .get(1)
+                .is_some_and(|argument| argument.eq_ignore_ascii_case("GETACK"))
+    })
 }

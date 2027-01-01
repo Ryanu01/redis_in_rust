@@ -242,7 +242,7 @@ pub(super) fn parse_command(data: &[u8]) -> Result<Command, String> {
             Ok(Command::Info(args.get(1).cloned()))
         }
 
-        Some("REPLCONF") => Ok(Command::ReplConf),
+        Some("REPLCONF") => Ok(Command::ReplConf(args[1..].to_vec())),
 
         Some("PSYNC") => {
             if args.len() != 3 {
