@@ -79,3 +79,53 @@ pub fn bulk_array(values: &[String]) -> Vec<u8> {
 
     response.into_bytes()
 }
+
+fn parse_resp_length(
+    data: &[u8],
+    start: usize,
+    prefix: u8,
+) -> Result<Option<(usize, usize)>, String> {
+    let Some(relative_end) = data[start..]
+        .windows(2)
+        .position(|window| window == b"\r\n")
+    else {
+        return Ok(None);
+    };
+
+    let end = start + relative_end;
+
+    if data.get(start) != Some(&prefix) {
+        return Err("Invalid RESP prefix".into());
+    }
+
+    let value = std::str::from_utf8(&data[start + 1..end])
+        .map_err(|_| "Invalid RESP length".to_string())?
+        .parse::<usize>()
+        .map_err(|_| "Invalid RESP length".to_string())?;
+
+    Ok(Some((value, end + 2)))
+}
+
+pub fn parse_request_frame(data: &[u8]) -> Result<Option<usize>, String> {
+    let Some((arg_count, mut position)) = parse_resp_length(data, 0, b'*')? else {
+        return Ok(None);
+    };
+
+    for _ in 0..arg_count {
+        let Some((arg_len, next_position)) = parse_resp_length(data, position, b'$')? else {
+            return Ok(None);
+        };
+        position = next_position;
+
+        if data.len() < position + arg_len + 2 {
+            return Ok(None);
+        }
+
+        if &data[position + arg_len..position + arg_len + 2] != b"\r\n" {
+            return Err("Missing bulk string terminator".into());
+        }
+
+        position += arg_len + 2;
+    }
+    Ok(Some(position))
+}

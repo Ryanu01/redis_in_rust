@@ -1,11 +1,22 @@
+use std::sync::Arc;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpStream;
 
+use crate::{
+    command::{self, TransactionState},
+    db::Db,
+    resp,
+};
 const PING: &[u8] = b"*1\r\n$4\r\nPING\r\n";
 const PSYNC: &[u8] = b"*3\r\n$5\r\nPSYNC\r\n$1\r\n?\r\n$2\r\n-1\r\n";
 const REPLCONF_CAPA: &[u8] = b"*3\r\n$8\r\nREPLCONF\r\n$4\r\ncapa\r\n$6\r\npsync2\r\n";
 
-pub async fn handshake(host: &str, master_port: u16, listening_port: u16) -> std::io::Result<()> {
+pub async fn handshake(
+    host: &str,
+    master_port: u16,
+    listening_port: u16,
+    db: Arc<Db>,
+) -> std::io::Result<()> {
     let mut stream = TcpStream::connect((host, master_port)).await?;
     send_and_read_reply(&mut stream, PING).await?;
 
@@ -19,17 +30,46 @@ pub async fn handshake(host: &str, master_port: u16, listening_port: u16) -> std
     send_and_read_reply(&mut stream, replconf_port.as_bytes()).await?;
     send_and_read_reply(&mut stream, REPLCONF_CAPA).await?;
     send_and_read_reply(&mut stream, PSYNC).await?;
-    let mut buf = [0; 1024];
+
+    let rdb_header = read_reply_line(&mut stream).await?;
+    let rdb_length = rdb_header
+        .trim_end_matches("\r\n")
+        .strip_prefix('$')
+        .ok_or_else(|| invalid_data("Invalid RDB header"))?
+        .parse::<usize>()
+        .map_err(|_| invalid_data("Invalid RDB length"))?;
+
+    let mut rdb = vec![0u8; rdb_length];
+    stream.read_exact(&mut rdb).await?;
+    let mut pending = Vec::new();
+    let mut read_buffer = [0u8; 1024];
+    let mut transactions = TransactionState::default();
 
     loop {
-        if stream.read(&mut buf).await? == 0 {
+        let bytes_read = stream.read(&mut read_buffer).await?;
+        if bytes_read == 0 {
             break;
+        }
+
+        pending.extend_from_slice(&read_buffer[..bytes_read]);
+
+        loop {
+            let frame_length =
+                resp::parse_request_frame(&pending).map_err(|message| invalid_data(&message))?;
+            let Some(frame_length) = frame_length else {
+                break;
+            };
+
+            let frame: Vec<u8> = pending.drain(..frame_length).collect();
+            let _response = command::process_request(&frame, &db, &mut transactions).await;
         }
     }
 
     Ok(())
 }
-
+fn invalid_data(message: &str) -> std::io::Error {
+    std::io::Error::new(std::io::ErrorKind::InvalidData, message)
+}
 async fn send_and_read_reply(stream: &mut TcpStream, command: &[u8]) -> std::io::Result<String> {
     stream.write_all(command).await?;
     stream.flush().await?;

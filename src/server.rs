@@ -10,8 +10,9 @@ pub async fn run(addr: &str, port: u16, replicaof: Option<(String, u16)>) -> std
     let db = Arc::new(Db::with_role(is_replica));
 
     if let Some((host, master_port)) = replicaof {
+        let replica_db = Arc::clone(&db);
         tokio::spawn(async move {
-            if let Err(e) = replication::handshake(&host, master_port, port).await {
+            if let Err(e) = replication::handshake(&host, master_port, port, replica_db).await {
                 eprintln!("Replication error: {}", e);
             }
         });
