@@ -20,6 +20,11 @@ async fn process(db: &Db, args: &[&str]) -> String {
     process_with_state(db, &mut transaction, args).await
 }
 
+async fn process_bytes(db: &Db, args: &[&str]) -> Vec<u8> {
+    let mut transaction = command::TransactionState::default();
+    command::process_request(&encode_request(args), db, &mut transaction).await
+}
+
 async fn process_with_state(
     db: &Db,
     transaction: &mut command::TransactionState,

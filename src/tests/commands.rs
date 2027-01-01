@@ -1,6 +1,8 @@
 use std::time::Duration;
 
-use super::{process, process_with_state};
+use tokio::sync::mpsc;
+
+use super::{encode_request, process, process_bytes, process_with_state};
 use crate::{command::TransactionState, db::Db};
 
 const WRONGTYPE: &str = "-WRONGTYPE Operation against a key holding the wrong kind of value\r\n";
@@ -932,21 +934,46 @@ async fn replconf_returns_ok() {
         process(&db, &["REPLCONF", "capa", "psync2"]).await,
         "+OK\r\n"
     );
+    assert_eq!(
+        process(&db, &["REPLCONF", "capa", "eof", "capa", "psync2"]).await,
+        "+OK\r\n"
+    );
     assert_eq!(process(&db, &["replconf"]).await, "+OK\r\n");
 }
 
 #[tokio::test]
-async fn psync_returns_fullresync_with_master_replication_state() {
+async fn replconf_getack_returns_current_replication_offset() {
     let db = Db::new();
 
     assert_eq!(
-        process(&db, &["PSYNC", "?", "-1"]).await,
-        "+FULLRESYNC 8371b4fb1155b71f4a04d3e1bc3e18c4a990aeeb 0\r\n"
+        process(&db, &["REPLCONF", "GETACK", "*"]).await,
+        "*3\r\n$8\r\nREPLCONF\r\n$3\r\nACK\r\n$1\r\n0\r\n"
     );
+
+    db.add_repl_offset(51);
+
     assert_eq!(
-        process(&db, &["psync", "?", "-1"]).await,
-        "+FULLRESYNC 8371b4fb1155b71f4a04d3e1bc3e18c4a990aeeb 0\r\n"
+        process(&db, &["replconf", "getack", "*"]).await,
+        "*3\r\n$8\r\nREPLCONF\r\n$3\r\nACK\r\n$2\r\n51\r\n"
     );
+}
+
+#[tokio::test]
+async fn psync_returns_fullresync_and_empty_rdb() {
+    let db = Db::new();
+    let response = process_bytes(&db, &["PSYNC", "?", "-1"]).await;
+    let expected_prefix = b"+FULLRESYNC 8371b4fb1155b71f4a04d3e1bc3e18c4a990aeeb 0\r\n$88\r\n";
+
+    assert!(response.starts_with(expected_prefix));
+    assert_eq!(&response[expected_prefix.len()..], crate::rdb::EMPTY_RDB);
+
+    db.add_repl_offset(12);
+
+    let response = process_bytes(&db, &["psync", "?", "-1"]).await;
+    let expected_prefix = b"+FULLRESYNC 8371b4fb1155b71f4a04d3e1bc3e18c4a990aeeb 12\r\n$88\r\n";
+
+    assert!(response.starts_with(expected_prefix));
+    assert_eq!(&response[expected_prefix.len()..], crate::rdb::EMPTY_RDB);
 }
 
 #[tokio::test]
@@ -957,4 +984,57 @@ async fn psync_requires_replication_id_and_offset() {
         process(&db, &["PSYNC", "?"]).await,
         "-ERR PSYNC requires replication ID and offset\r\n"
     );
+}
+
+#[tokio::test]
+async fn write_commands_are_propagated_to_all_replicas_in_order() {
+    let db = Db::new();
+    let (first_sender, mut first_receiver) = mpsc::unbounded_channel::<Vec<u8>>();
+    let (second_sender, mut second_receiver) = mpsc::unbounded_channel::<Vec<u8>>();
+
+    db.add_replica(first_sender).await;
+    db.add_replica(second_sender).await;
+
+    process(&db, &["PING"]).await;
+    process(&db, &["SET", "foo", "1"]).await;
+    process(&db, &["GET", "foo"]).await;
+    process(&db, &["RPUSH", "items", "a"]).await;
+    process(&db, &["ECHO", "ignored"]).await;
+    process(&db, &["INCR", "counter"]).await;
+
+    let expected_commands = vec![
+        encode_request(&["SET", "foo", "1"]),
+        encode_request(&["RPUSH", "items", "a"]),
+        encode_request(&["INCR", "counter"]),
+    ];
+
+    for receiver in [&mut first_receiver, &mut second_receiver] {
+        for expected in &expected_commands {
+            assert_eq!(receiver.try_recv().unwrap(), *expected);
+        }
+
+        assert!(receiver.try_recv().is_err());
+    }
+}
+
+#[tokio::test]
+async fn failed_write_commands_are_not_propagated() {
+    let db = Db::new();
+    let (sender, mut receiver) = mpsc::unbounded_channel::<Vec<u8>>();
+    db.add_replica(sender).await;
+
+    assert_eq!(process(&db, &["SET", "key", "value"]).await, "+OK\r\n");
+    assert_eq!(
+        receiver.try_recv().unwrap(),
+        encode_request(&["SET", "key", "value"])
+    );
+
+    assert_eq!(process(&db, &["RPUSH", "key", "value"]).await, WRONGTYPE);
+    assert!(receiver.try_recv().is_err());
+
+    assert_eq!(
+        process(&db, &["XADD", "stream", "0-0", "field", "value"]).await,
+        "-ERR The ID specified in XADD must be greater than 0-0\r\n"
+    );
+    assert!(receiver.try_recv().is_err());
 }

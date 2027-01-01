@@ -47,6 +47,32 @@ fn parse_request_rejects_malformed_input() {
 }
 
 #[test]
+fn parse_request_frame_handles_partial_and_multiple_frames() {
+    let first = b"*3\r\n$3\r\nSET\r\n$3\r\nfoo\r\n$1\r\n1\r\n";
+    let second = b"*1\r\n$4\r\nPING\r\n";
+    let combined = [first.as_slice(), second.as_slice()].concat();
+
+    assert_eq!(resp::parse_request_frame(&combined), Ok(Some(first.len())));
+    assert_eq!(
+        resp::parse_request_frame(&combined[first.len()..]),
+        Ok(Some(second.len()))
+    );
+    assert_eq!(
+        resp::parse_request_frame(&first[..first.len() - 1]),
+        Ok(None)
+    );
+    assert_eq!(resp::parse_request_frame(b""), Ok(None));
+    assert_eq!(
+        resp::parse_request_frame(b"*1\r\n$4\r\nPINGXX"),
+        Err("Missing bulk string terminator".into())
+    );
+    assert_eq!(
+        resp::parse_request_frame(b"not-resp\r\n"),
+        Err("Invalid RESP prefix".into())
+    );
+}
+
+#[test]
 fn response_encoders_format_resp() {
     assert_eq!(resp::simple_string("PONG").as_slice(), b"+PONG\r\n");
     assert_eq!(resp::error("boom").as_slice(), b"-ERR boom\r\n");
