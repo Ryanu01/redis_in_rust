@@ -40,6 +40,7 @@ enum Command {
     Info(Option<String>),
     ReplConf(Vec<String>),
     Psync,
+    Wait(u64, u64),
 }
 
 impl Command {

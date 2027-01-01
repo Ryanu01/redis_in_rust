@@ -226,6 +226,8 @@ pub(super) async fn execute_command(
             response.extend_from_slice(&rdb::encode_empty_rdb());
             response
         }
+
+        Command::Wait(..) => resp::integer(0),
     }
 }
 

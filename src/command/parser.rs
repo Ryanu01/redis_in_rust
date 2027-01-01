@@ -252,6 +252,19 @@ pub(super) fn parse_command(data: &[u8]) -> Result<Command, String> {
             Ok(Command::Psync)
         }
 
+        Some("WAIT") => {
+            if args.len() != 3 {
+                return Err("WAIT requires numreplicas and timeout".into());
+            }
+
+            let numreplicas = args[1]
+                .parse::<u64>()
+                .map_err(|_| "Invalid WAIT numreplicas")?;
+            let timeout = args[2].parse::<u64>().map_err(|_| "Invalid WAIT timeout")?;
+
+            Ok(Command::Wait(numreplicas, timeout))
+        }
+
         Some(cmd) => Err(format!("Unknow command: {}", cmd)),
 
         None => Err("Empty command".into()),
