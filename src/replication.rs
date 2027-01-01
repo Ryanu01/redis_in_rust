@@ -68,6 +68,7 @@ pub async fn handshake(
                 stream.write_all(&response).await?;
                 stream.flush().await?;
             }
+            db.add_repl_offset(frame_length as u64);
         }
     }
 

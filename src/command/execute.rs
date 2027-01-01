@@ -206,16 +206,17 @@ pub(super) async fn execute_command(
                 .first()
                 .is_some_and(|subcommand| subcommand.eq_ignore_ascii_case("GETACK"))
             {
+                let offset = db.master_repl_offset().to_string();
+
                 resp::array(&[
                     resp::bulk_string("REPLCONF"),
                     resp::bulk_string("ACK"),
-                    resp::bulk_string("0"),
+                    resp::bulk_string(&offset),
                 ])
             } else {
                 resp::simple_string("OK")
             }
         }
-
         Command::Psync => {
             let mut response = resp::simple_string(&format!(
                 "FULLRESYNC {} {}",

@@ -84,7 +84,9 @@ impl Db {
     pub fn master_repl_offset(&self) -> u64 {
         self.master_repl_offset.load(Ordering::Relaxed)
     }
-
+    pub fn add_repl_offset(&self, bytes: u64) {
+        self.master_repl_offset.fetch_add(bytes, Ordering::Relaxed);
+    }
     pub fn role(&self) -> &'static str {
         if self.is_replica { "slave" } else { "master" }
     }
