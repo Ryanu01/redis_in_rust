@@ -6,7 +6,7 @@ impl Db {
         self.replicas.lock().await.push(sender);
     }
 
-    pub async fn propogate(&self, command: &[u8]) {
+    pub async fn propagate(&self, command: &[u8]) {
         let mut replicas = self.replicas.lock().await;
 
         replicas.retain(|replica| replica.send(command.to_vec()).is_ok());

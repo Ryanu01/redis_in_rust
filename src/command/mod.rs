@@ -110,7 +110,7 @@ pub async fn process_request(data: &[u8], db: &Db, transactions: &mut Transactio
             let response = execute_command(command, db, transactions).await;
 
             if is_write && !response.starts_with(b"-") {
-                db.propogate(data).await;
+                db.propagate(data).await;
             }
             response
         }
