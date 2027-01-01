@@ -227,7 +227,7 @@ pub(super) async fn execute_command(
             response
         }
 
-        Command::Wait(..) => resp::integer(0),
+        Command::Wait(..) => resp::integer(db.replica_count().await),
     }
 }
 

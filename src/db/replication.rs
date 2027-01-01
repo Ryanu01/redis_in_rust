@@ -11,4 +11,8 @@ impl Db {
 
         replicas.retain(|replica| replica.send(command.to_vec()).is_ok());
     }
+
+    pub async fn replica_count(&self) -> usize {
+        self.replicas.lock().await.len()
+    }
 }
