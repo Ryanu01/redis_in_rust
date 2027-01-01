@@ -7,9 +7,10 @@ use std::{
     time::Instant,
 };
 
-use tokio::sync::{Mutex, Notify};
+use tokio::sync::{Mutex, Notify, mpsc};
 
 mod lists;
+mod replication;
 mod streams;
 mod strings;
 
@@ -53,6 +54,7 @@ pub struct Db {
     is_replica: bool,
     master_replid: String,
     master_repl_offset: AtomicU64,
+    replicas: Mutex<Vec<mpsc::UnboundedSender<Vec<u8>>>>,
 }
 const DEFAULT_MASTER_REPLID: &str = "8371b4fb1155b71f4a04d3e1bc3e18c4a990aeeb";
 
@@ -71,6 +73,7 @@ impl Db {
             is_replica,
             master_replid: DEFAULT_MASTER_REPLID.to_string(),
             master_repl_offset: AtomicU64::new(0),
+            replicas: Mutex::new(Vec::new()),
         }
     }
 

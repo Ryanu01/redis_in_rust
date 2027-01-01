@@ -42,6 +42,21 @@ enum Command {
     Psync,
 }
 
+impl Command {
+    fn is_write(&self) -> bool {
+        matches!(
+            self,
+            Command::Set(..)
+                | Command::RPush(..)
+                | Command::LPush(..)
+                | Command::LPop(..)
+                | Command::BLPop(..)
+                | Command::Xadd(..)
+                | Command::Incr(..)
+        )
+    }
+}
+
 pub async fn process_request(data: &[u8], db: &Db, transactions: &mut TransactionState) -> Vec<u8> {
     if transactions.in_multi {
         match parse_command(data) {
@@ -84,12 +99,21 @@ pub async fn process_request(data: &[u8], db: &Db, transactions: &mut Transactio
                 transactions.queue.push(data.to_vec());
                 return resp::simple_string("QUEUED");
             }
+
             Err(e) => return resp::error(&e),
         }
     }
 
     match parse_command(data) {
-        Ok(command) => execute_command(command, db, transactions).await,
+        Ok(command) => {
+            let is_write = command.is_write();
+            let response = execute_command(command, db, transactions).await;
+
+            if is_write && !response.starts_with(b"-") {
+                db.propogate(data).await;
+            }
+            response
+        }
         Err(e) => resp::error(&e),
     }
 }
