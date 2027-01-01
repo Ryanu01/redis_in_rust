@@ -3,6 +3,7 @@
 mod command;
 mod connection;
 mod db;
+mod rdb;
 mod replication;
 mod resp;
 mod server;

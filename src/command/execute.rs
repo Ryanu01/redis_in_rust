@@ -1,6 +1,6 @@
 use crate::{
     db::{Db, DbError, LPopResult, Streamentry},
-    resp,
+    rdb, resp,
 };
 
 use super::{Command, TransactionState};
@@ -204,13 +204,13 @@ pub(super) async fn execute_command(
         Command::ReplConf => resp::simple_string("OK"),
 
         Command::Psync => {
-            let response = format!(
+            let mut response = resp::simple_string(&format!(
                 "FULLRESYNC {} {}",
                 db.master_replid(),
                 db.master_repl_offset()
-            );
-
-            resp::simple_string(&response)
+            ));
+            response.extend_from_slice(&rdb::encode_empty_rdb());
+            response
         }
     }
 }
