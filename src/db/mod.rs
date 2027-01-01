@@ -7,7 +7,7 @@ use std::{
     time::Instant,
 };
 
-use tokio::sync::{Mutex, Notify, mpsc};
+use tokio::sync::{Mutex, Notify, mpsc, watch};
 
 mod lists;
 mod replication;
@@ -54,8 +54,19 @@ pub struct Db {
     is_replica: bool,
     master_replid: String,
     master_repl_offset: AtomicU64,
-    replicas: Mutex<Vec<mpsc::UnboundedSender<Vec<u8>>>>,
+    replicas: Mutex<Vec<Replica>>,
+    next_replica_id: AtomicU64,
+    replica_updates: watch::Sender<u64>,
+    last_write_offset: AtomicU64,
+    last_waited_write_offset: AtomicU64,
 }
+
+pub struct Replica {
+    id: u64,
+    sender: mpsc::UnboundedSender<Vec<u8>>,
+    acked_offset: u64,
+}
+
 const DEFAULT_MASTER_REPLID: &str = "8371b4fb1155b71f4a04d3e1bc3e18c4a990aeeb";
 
 impl Db {
@@ -65,6 +76,7 @@ impl Db {
     }
 
     pub fn with_role(is_replica: bool) -> Self {
+        let (replica_updates, _) = watch::channel(0u64);
         Self {
             data: Mutex::new(HashMap::new()),
             notifications: Mutex::new(HashMap::new()),
@@ -74,6 +86,10 @@ impl Db {
             master_replid: DEFAULT_MASTER_REPLID.to_string(),
             master_repl_offset: AtomicU64::new(0),
             replicas: Mutex::new(Vec::new()),
+            next_replica_id: AtomicU64::new(1),
+            replica_updates,
+            last_write_offset: AtomicU64::new(0),
+            last_waited_write_offset: AtomicU64::new(0),
         }
     }
 
