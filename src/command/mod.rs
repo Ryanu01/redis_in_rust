@@ -41,6 +41,7 @@ enum Command {
     ReplConf(Vec<String>),
     Psync,
     Wait(u64, u64),
+    ConfigGet(Vec<String>),
 }
 
 impl Command {

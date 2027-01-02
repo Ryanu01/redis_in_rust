@@ -265,6 +265,14 @@ pub(super) fn parse_command(data: &[u8]) -> Result<Command, String> {
             Ok(Command::Wait(numreplicas, timeout))
         }
 
+        Some("CONFIG") => {
+            if args.len() < 3 || !args[1].eq_ignore_ascii_case("GET") {
+                return Err("CONFIG requires GET and at least one parameter".into());
+            }
+
+            Ok(Command::ConfigGet(args[2..].to_vec()))
+        }
+
         Some(cmd) => Err(format!("Unknow command: {}", cmd)),
 
         None => Err("Empty command".into()),

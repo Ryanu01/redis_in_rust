@@ -14,6 +14,8 @@ mod tests;
 struct Config {
     port: u16,
     replicaof: Option<(String, u16)>,
+    dir: String,
+    dbfilename: String,
 }
 
 #[tokio::main]
@@ -26,8 +28,15 @@ async fn main() -> std::io::Result<()> {
         }
     };
 
+    let Config {
+        port,
+        replicaof,
+        dir,
+        dbfilename,
+    } = config;
+
     let addr = format!("127.0.0.1:{}", config.port);
-    server::run(&addr, config.port, config.replicaof).await
+    server::run(&addr, port, replicaof, dir, dbfilename).await
 }
 
 fn parse_config() -> Result<Config, String> {
@@ -42,6 +51,8 @@ where
     let mut config = Config {
         port: 6379,
         replicaof: None,
+        dir: ".".to_string(),
+        dbfilename: "dump.rdb".to_string(),
     };
 
     while let Some(arg) = args.next() {
@@ -76,6 +87,14 @@ where
                     .map_err(|_| format!("Invalid replica port: {}", port_text))?;
 
                 config.replicaof = Some((host, master_port));
+            }
+
+            "--dir" => {
+                config.dir = args.next().ok_or("--dir requires a directory")?;
+            }
+
+            "--dbfilename" => {
+                config.dbfilename = args.next().ok_or("--dbfilename requires a filename")?;
             }
 
             other => return Err(format!("Unknown argument: {}", other)),

@@ -230,6 +230,22 @@ pub(super) async fn execute_command(
         Command::Wait(numreplicas, timeout) => {
             resp::integer(db.wait_for_replicas(numreplicas as usize, timeout).await)
         }
+
+        Command::ConfigGet(parameters) => {
+            let mut response = Vec::new();
+
+            for parameter in parameters {
+                if parameter.eq_ignore_ascii_case("dir") {
+                    response.push(resp::bulk_string("dir"));
+                    response.push(resp::bulk_string(db.dir()));
+                } else if parameter.eq_ignore_ascii_case("dbfilename") {
+                    response.push(resp::bulk_string("dbfilename"));
+                    response.push(resp::bulk_string(db.dbfilename()));
+                }
+            }
+
+            resp::array(&response)
+        }
     }
 }
 

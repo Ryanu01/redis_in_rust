@@ -59,6 +59,8 @@ pub struct Db {
     replica_updates: watch::Sender<u64>,
     last_write_offset: AtomicU64,
     last_waited_write_offset: AtomicU64,
+    dir: String,
+    dbfilename: String,
 }
 
 pub struct Replica {
@@ -76,7 +78,12 @@ impl Db {
     }
 
     pub fn with_role(is_replica: bool) -> Self {
+        Self::with_config(is_replica, ".".to_string(), "dump.rdb".to_string())
+    }
+
+    pub fn with_config(is_replica: bool, dir: String, dbfilename: String) -> Self {
         let (replica_updates, _) = watch::channel(0u64);
+
         Self {
             data: Mutex::new(HashMap::new()),
             notifications: Mutex::new(HashMap::new()),
@@ -90,7 +97,17 @@ impl Db {
             replica_updates,
             last_write_offset: AtomicU64::new(0),
             last_waited_write_offset: AtomicU64::new(0),
+            dir,
+            dbfilename,
         }
+    }
+
+    pub fn dir(&self) -> &str {
+        &self.dir
+    }
+
+    pub fn dbfilename(&self) -> &str {
+        &self.dbfilename
     }
 
     pub fn master_replid(&self) -> &str {
